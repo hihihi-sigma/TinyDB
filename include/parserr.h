@@ -1,10 +1,8 @@
-#ifndef TINYDB_ROW_H
-#define TINYDB_ROW_H
-#include<stdint.h>
-#include<stddef.h>
-#define COLUMN_USERNAME_SIZE 63
-#define COLUMN_EMAIL_SIZE 127
-#define TABLE_MAX_ROWS 1024
+#ifndef PARSERR
+#define PARSERR
+#include "table.h"
+#include "input_buffer.h"
+#include<stdbool.h>
 
 typedef enum{
     MetaCommandResult_SUCCESS,
@@ -23,27 +21,15 @@ typedef enum{
     STATEMENT_DELETE
 }StatementType; // check which type of statement is
 
-typedef enum{
-    EXECUTE_SUCCESS,
-    EXECUTE_TABLE_FULL,
-    EXECUTE_NOT_FOUND // if cannot find the index to delete
-}ExecuteResult; // check that if the statement is executed success or not
-
-typedef struct{
-    uint32_t id;
-    char username[COLUMN_USERNAME_SIZE + 1];
-    char email[COLUMN_EMAIL_SIZE + 1];
-}Row; // 
-
 typedef struct{
     StatementType type;
     Row row_to_insert; // if type = DEL => id = delete this id
 }Statement; // which statemnt and insert
 
-typedef struct{
-    size_t num_rows;
-    Row rows[TABLE_MAX_ROWS];
-}Table; // where to store the data of each row
+bool str_ieq(const char *a, const char *b, size_t len, bool exact_match);
 
+MetaCommandResult do_meta_command(InputBuffer *input);
+
+PrepareResult prepare_statement(InputBuffer *input, Statement *statement);
 
 #endif

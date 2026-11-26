@@ -1,0 +1,76 @@
+#define _POSIX_C_SOURCE 200809L
+#include<stdio.h>
+#include "table.h"
+#include "input_buffer.h"
+#include<ctype.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include "parserr.h"
+
+static void print(void){
+    printf("Tinydb> ");
+    fflush(stdout);
+}
+
+static void trim_trailing_newline(char *str, ssize_t *len){
+    if(str == NULL || len == NULL || (*len) <= 0) return;
+    if(*len > 0 && str[*len - 1] == '\n'){
+        str[*len - 1] = '\0';
+        (*len)--;
+    }
+}
+
+static int is_blank_or_spaces(const char *s){
+    int idx = 0;
+    while(s[idx] != '\0'){
+        if(s[idx] != ' ' && s[idx] != '\t') return 0;
+        idx++;
+    }
+    return 1;
+}
+
+int main(void){
+    InputBuffer *input = new_input_buffer();
+    if(input == NULL) return 1;
+    Table tiny_db;
+    memset(&tiny_db, 0, sizeof(tiny_db));
+    // how it works: getline() -> trim_trailing_newline -> check if blank or spaces
+    // -> check do_meta_command
+    // -> analysis the statement -> Execute
+    while(1){
+        print();
+        ssize_t len = my_getline(&input->Buffer, &input->Buffer_length, stdin);
+        if(len < 0) break;
+        input->input_length = len;
+        trim_trailing_newline(input->Buffer, &input->input_length);
+        if(is_blank_or_spaces(input->Buffer)) continue;
+        if(str_ieq(input->Buffer, ".", 1, 0)){
+            if(do_meta_command(input) == MetaCommandResult_SUCCESS) break;
+            else{
+                printf("Unrecognized command %s \n", input->Buffer);
+                continue;
+            }
+        }
+        Statement now = {0};
+        PrepareResult prep = prepare_statement(input, &now);
+        if(prep != PrepareResult_SUCCESS){
+            if(prep == PrepareResult_SYNTAX_ERROR) printf("Syntax Error\n");
+            else if(prep == PrepareResult_UNRECOGNIZED_STATEMENT) printf("Unrecognized Statement\n");
+            continue;
+        }
+        ExecuteResult exe = execute_statement(now, &tiny_db);
+        if(exe == EXECUTE_TABLE_FULL){
+            printf("Table Full\n");
+            continue;
+        }
+        else if(exe == EXECUTE_NOT_FOUND){
+            printf("Index Not Found\n");
+            continue;
+        }
+        printf("Executed Successfully\n");
+    }
+    close_input_buffer(input);
+    return 0;
+}
