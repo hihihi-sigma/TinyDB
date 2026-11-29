@@ -30,6 +30,7 @@ PrepareResult prepare_statement(InputBuffer *input, Statement *statement){
     }
     else if(str_ieq(input->Buffer, "INSERT ", 7, 0)){
         statement->type = STATEMENT_INSERT;
+        if(input->Buffer[7] == '-') return PrepareResult_SYNTAX_ERROR;
         int n = sscanf(input->Buffer + 7, "%u %63s %127s", &statement->row_to_insert.id,
                                                      statement->row_to_insert.username,
                                                      statement->row_to_insert.email);
@@ -41,6 +42,15 @@ PrepareResult prepare_statement(InputBuffer *input, Statement *statement){
         if(input->Buffer[4] == '-') return PrepareResult_SYNTAX_ERROR;
         int n = sscanf(input->Buffer + 4, "%u", &statement->row_to_insert.id);
         if(n != 1) return PrepareResult_SYNTAX_ERROR;
+        return PrepareResult_SUCCESS;
+    }
+    else if(str_ieq(input->Buffer, "UPDATE ", 7, 0)){
+        statement->type = STATEMENT_UPDATE;
+        if(input->Buffer[7] == '-') return PrepareResult_SYNTAX_ERROR;
+        int n = sscanf(input->Buffer + 7, "%u %63s %127s", &statement->row_to_insert.id,
+                                                     statement->row_to_insert.username,
+                                                     statement->row_to_insert.email);
+        if(n != 3) return PrepareResult_SYNTAX_ERROR;
         return PrepareResult_SUCCESS;
     }
     return PrepareResult_UNRECOGNIZED_STATEMENT;

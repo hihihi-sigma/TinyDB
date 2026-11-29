@@ -3,6 +3,7 @@
 #include "table.h"
 #include "input_buffer.h"
 #include<stdbool.h>
+#include<ctype.h>
 
 typedef enum{
     MetaCommandResult_SUCCESS,
@@ -18,7 +19,8 @@ typedef enum{
 typedef enum{
     STATEMENT_INSERT,
     STATEMENT_SELECT,
-    STATEMENT_DELETE
+    STATEMENT_DELETE,
+    STATEMENT_UPDATE
 }StatementType; // check which type of statement is
 
 typedef struct{

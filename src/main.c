@@ -2,12 +2,8 @@
 #include<stdio.h>
 #include "table.h"
 #include "input_buffer.h"
-#include<ctype.h>
-#include<stdlib.h>
-#include<string.h>
-#include<stdint.h>
-#include<stdbool.h>
 #include "parserr.h"
+#include "execute.h"
 
 static void print(void){
     printf("Tinydb> ");

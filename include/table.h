@@ -16,13 +16,11 @@ typedef struct{
     uint32_t id;
     char username[COLUMN_USERNAME_SIZE + 1];
     char email[COLUMN_EMAIL_SIZE + 1];
-}Row; // 
+}Row; //
 
 typedef struct{
     size_t num_rows;
     Row rows[TABLE_MAX_ROWS];
 }Table; // where to store the data of each row
-
-ExecuteResult execute_statement(Statement input, Table *tiny_db);
 
 #endif

@@ -1,7 +1,9 @@
 #ifndef INPUT_BUFFER
 #define INPUT_BUFFER
 #include<stdint.h>
+#include<stdlib.h>
 #include<stdio.h>
+#include<string.h>
 
 typedef struct{
     char *Buffer;
@@ -9,9 +11,9 @@ typedef struct{
     ssize_t input_length;
 } InputBuffer;
 
-static InputBuffer *new_input_buffer(void);
+InputBuffer *new_input_buffer(void);
 
-static void close_input_buffer(InputBuffer *input);
+void close_input_buffer(InputBuffer *input);
 
 ssize_t my_getline(char **str, size_t *len, FILE *stream);
 

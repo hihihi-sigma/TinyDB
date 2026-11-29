@@ -1,6 +1,7 @@
-#include<stdio.h>
 #include "input_buffer.h"
-static InputBuffer *new_input_buffer(void){
+#include<stdlib.h>
+
+InputBuffer *new_input_buffer(void){
     InputBuffer *ptr = malloc(sizeof(InputBuffer));
     if(ptr == NULL) return NULL;
     ptr->Buffer = NULL;
@@ -9,7 +10,7 @@ static InputBuffer *new_input_buffer(void){
     return ptr;
 }
 
-static void close_input_buffer(InputBuffer *input){
+void close_input_buffer(InputBuffer *input){
     if(input == NULL) return;
     free(input->Buffer);
     free(input);
