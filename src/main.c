@@ -56,13 +56,21 @@ int main(void){
             else if(prep == PrepareResult_UNRECOGNIZED_STATEMENT) printf("Unrecognized Statement\n");
             continue;
         }
-        ExecuteResult exe = execute_statement(&tiny_db, now);
+        ExecuteResult exe = execute_statement(&tiny_db, &now);
         if(exe == EXECUTE_TABLE_FULL){
             printf("Table Full\n");
             continue;
         }
         else if(exe == EXECUTE_NOT_FOUND){
             printf("Index Not Found\n");
+            continue;
+        }
+        else if(exe == EXECUTE_DUPLICATE_ID){
+            printf("Duplicated ID\n");
+            continue;
+        }
+        else if(exe == EXECUTE_NULL){
+            printf("NULL\n");
             continue;
         }
         printf("Executed Successfully\n");
