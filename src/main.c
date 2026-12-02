@@ -30,7 +30,6 @@ static int is_blank_or_spaces(const char *s){
 int main(void){
     InputBuffer *input = new_input_buffer();
     if(input == NULL) return 1;
-
     Table *tiny_db = db_open("test.db");
     // how it works: getline() -> trim_trailing_newline -> check if blank or spaces
     // -> check do_meta_command
@@ -43,7 +42,7 @@ int main(void){
         trim_trailing_newline(input->Buffer, &input->input_length);
         if(is_blank_or_spaces(input->Buffer)) continue;
         if(str_ieq(input->Buffer, ".", 1, 0)){
-            if(do_meta_command(input) == MetaCommandResult_SUCCESS) break;
+            if(do_meta_command(input) == MetaCommandResult_SUCCESS) break; // if type .exit then it will break this while loop and start to flush data from RAM to db file
             else{
                 printf("Unrecognized command %s \n", input->Buffer);
                 continue;
