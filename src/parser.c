@@ -16,8 +16,7 @@ bool str_ieq(const char *a, const char *b, size_t len, bool exact_match){
 MetaCommandResult do_meta_command(InputBuffer *input){
     if(input == NULL || input->Buffer == NULL) return MetaCommandResult_UNRECOGNIZED_COMMAND;
     if(str_ieq(input->Buffer, ".exit", 5, 1)){
-        close_input_buffer(input);
-        exit(EXIT_SUCCESS);
+        return MetaCommandResult_SUCCESS;
     }
     return MetaCommandResult_UNRECOGNIZED_COMMAND;
 }

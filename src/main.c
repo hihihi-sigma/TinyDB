@@ -30,8 +30,8 @@ static int is_blank_or_spaces(const char *s){
 int main(void){
     InputBuffer *input = new_input_buffer();
     if(input == NULL) return 1;
-    Table tiny_db;
-    table_init(&tiny_db);
+
+    Table *tiny_db = db_open("test.db");
     // how it works: getline() -> trim_trailing_newline -> check if blank or spaces
     // -> check do_meta_command
     // -> analysis the statement -> Execute
@@ -56,7 +56,7 @@ int main(void){
             else if(prep == PrepareResult_UNRECOGNIZED_STATEMENT) printf("Unrecognized Statement\n");
             continue;
         }
-        ExecuteResult exe = execute_statement(&tiny_db, &now);
+        ExecuteResult exe = execute_statement(tiny_db, &now);
         if(exe == EXECUTE_TABLE_FULL){
             printf("Table Full\n");
             continue;
@@ -76,5 +76,6 @@ int main(void){
         printf("Executed Successfully\n");
     }
     close_input_buffer(input);
+    db_close(tiny_db);
     return 0;
 }

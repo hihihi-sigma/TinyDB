@@ -8,7 +8,16 @@
 #define COLUMN_USERNAME_SIZE 63
 #define COLUMN_EMAIL_SIZE 127
 #define TABLE_MAX_ROWS 1024
+#define ID_SIZE 4
+#define USERNAME_SIZE 64
+#define EMAIL_SIZE 128
+#define ID_OFFSET 0
+#define USERNAME_OFFSET 4
+#define EMAIL_OFFSET 68
+#define ROW_SIZE 196 // 4 + 64 + 128
+#define ROWS_PER_PAGE 20 // 1 pager size is 4096, each row is 196 => about 20 rows per pge
 #include "where.h"
+#include "pager.h"
 
 typedef enum{
     EXECUTE_SUCCESS,
@@ -26,7 +35,7 @@ typedef struct{
 
 typedef struct{
     size_t num_rows;
-    Row rows[TABLE_MAX_ROWS];
+    Pager *pager;
 }Table; // where to store the data of each row
 
 void table_init(Table *tiny_db);
@@ -37,11 +46,23 @@ void printid(Table *tiny_db, size_t id);
 
 bool table_has_id(Table *tiny_db, size_t id);
 
-ExecuteResult table_insert(Table *tiny_db, Row input);
+ExecuteResult table_insert(Table *tiny_db, const Row *input);
 
-ExecuteResult table_update_at(Table *tiny_db, const Row *input, const WhereClause *where);
+ExecuteResult table_update_at(Table *tiny_db, Row *input, const WhereClause *where);
 
 ExecuteResult table_delete_at(Table *tiny_db, const WhereClause *where);
 
 ExecuteResult table_select_at(Table *tiny_db, const WhereClause *where);
+
+Table *db_open(const char *filename);
+
+void *row_slot(Table *table, uint32_t row_num);
+
+void db_close(Table *table);
+
+void serialize_row(const Row *src, void *dest);
+
+void deserialize_row(void *src, Row *dest);
+
 #endif
+
