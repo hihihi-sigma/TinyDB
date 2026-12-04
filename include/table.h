@@ -46,6 +46,8 @@ void printid(Table *tiny_db, size_t id);
 
 bool table_has_id(Table *tiny_db, size_t id);
 
+ExecuteResult clear(Table *tiny_db);
+
 ExecuteResult table_insert(Table *tiny_db, const Row *input);
 
 ExecuteResult table_update_at(Table *tiny_db, Row *input, const WhereClause *where);

@@ -35,7 +35,12 @@ Table *db_open(const char *filename){
         return NULL;
     }
     table->pager = pager;
-    table->num_rows = pager->file_length / ROW_SIZE;
+    uint32_t num_full_pages = pager->file_length / PAGE_SIZE;
+    uint32_t remainder_bytes = pager->file_length % PAGE_SIZE;
+
+    // Nếu file không bị corrupt, remainder_bytes phải chia hết cho ROW_SIZE
+    uint32_t num_rows = num_full_pages * ROWS_PER_PAGE + (remainder_bytes / ROW_SIZE);
+    table->num_rows = num_rows;
     return table;
 }
 
@@ -65,6 +70,11 @@ void db_close(Table *table){
             pager->pages[num_full_pages] = NULL;
         }
     }
+    off_t new_file_length = num_full_pages * PAGE_SIZE + num_remaining_rows * ROW_SIZE;
+    if(ftruncate(pager->file_descriptor, new_file_length) == -1){
+        perror("ftruncate failed");
+    }
+    pager->file_length = new_file_length;
     if(close(pager->file_descriptor) < 0){
         perror("Error closing db file");
     }
@@ -103,6 +113,10 @@ ExecuteResult table_select_at(Table *tiny_db, const WhereClause *where){
             found = true;
             deserialize_row(row_slot(tiny_db, i), &row);
             Print_Row(&row);
+        }
+        if(tiny_db->num_rows == 0){
+            printf("Table is empty\n");
+            return EXECUTE_SUCCESS;
         }
     }
     else{
@@ -147,20 +161,18 @@ ExecuteResult table_delete_at(Table *tiny_db, const WhereClause *where){
     if(tiny_db == NULL || where == NULL) return EXECUTE_NULL;
     bool found = false;
     Row row;
-    if(where->column == WHERE_ID){
-        for(size_t i = 0;i<tiny_db->num_rows;i++){
-            bool match = false;
-            deserialize_row(row_slot(tiny_db, i), &row);
-            if(where->column == WHERE_ID && row.id == where->id) match = true;
-            else if(where->column == WHERE_EMAIL && strcmp(row.email, where->str) == 0) match = true;
-            else if(where->column == WHERE_USERNAME && strcmp(row.username, where->str) == 0) match = true;
-            if(match){
-                found = true;
-                for(size_t j = i;j<tiny_db->num_rows-1;j++){
-                    memcpy(row_slot(tiny_db, j), row_slot(tiny_db, j+1), ROW_SIZE);
-                }
-                break;
+    for(size_t i = 0;i<tiny_db->num_rows;i++){
+        bool match = false;
+        deserialize_row(row_slot(tiny_db, i), &row);
+        if(where->column == WHERE_ID && row.id == where->id) match = true;
+        else if(where->column == WHERE_EMAIL && strcmp(row.email, where->str) == 0) match = true;
+        else if(where->column == WHERE_USERNAME && strcmp(row.username, where->str) == 0) match = true;
+        if(match){
+            found = true;
+            for(size_t j = i;j<tiny_db->num_rows-1;j++){
+                memcpy(row_slot(tiny_db, j), row_slot(tiny_db, j+1), ROW_SIZE);
             }
+            break;
         }
     }
     if(found){
@@ -168,5 +180,14 @@ ExecuteResult table_delete_at(Table *tiny_db, const WhereClause *where){
         memset(row_slot(tiny_db, tiny_db->num_rows), 0, ROW_SIZE);
     }
     else return EXECUTE_NOT_FOUND;
+    return EXECUTE_SUCCESS;
+}
+
+ExecuteResult clear(Table *tiny_db){
+    if(tiny_db == NULL) return EXECUTE_NULL;
+    for(size_t i = 0;i<tiny_db->num_rows;i++){
+        memset(row_slot(tiny_db, i), 0, ROW_SIZE);
+    }
+    tiny_db->num_rows = 0;
     return EXECUTE_SUCCESS;
 }

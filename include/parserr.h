@@ -21,7 +21,8 @@ typedef enum{
     STATEMENT_INSERT,
     STATEMENT_SELECT,
     STATEMENT_DELETE,
-    STATEMENT_UPDATE
+    STATEMENT_UPDATE,
+    STATEMENT_CLEAR
 }StatementType; // check which type of statement is
 
 typedef struct{

@@ -57,7 +57,11 @@ PrepareResult parse_where_clause(char *str, WhereClause *where){
 
 PrepareResult prepare_statement(InputBuffer *input, Statement *statement){
     if(input == NULL || input->Buffer == NULL) return PrepareResult_UNRECOGNIZED_STATEMENT;
-    if(str_ieq(input->Buffer, "SELECT ", 7, 0)){
+    if(str_ieq(input->Buffer, "clear", 5, 1)){
+        statement->type = STATEMENT_CLEAR;
+        return PrepareResult_SUCCESS;
+    }
+    else if(str_ieq(input->Buffer, "SELECT ", 7, 0)){
         statement->type = STATEMENT_SELECT;
         memset(&statement->where, 0, sizeof(WhereClause));
         return parse_where_clause(input->Buffer + 7, &statement->where);

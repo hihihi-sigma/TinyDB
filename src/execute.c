@@ -3,6 +3,9 @@
 
 ExecuteResult execute_statement(Table *tiny_db, Statement *input){
     if(tiny_db == NULL) return EXECUTE_TABLE_FULL;
+    if(input->type == STATEMENT_CLEAR){
+        return clear(tiny_db);
+    }
     if(input->type == STATEMENT_INSERT){
         return table_insert(tiny_db, &input->row_to_insert);
     }
