@@ -73,6 +73,7 @@ int main(void){
             continue;
         }
         printf("Executed Successfully\n");
+        free_where(now.where);
     }
     close_input_buffer(input);
     db_close(tiny_db);

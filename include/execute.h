@@ -1,6 +1,6 @@
 #ifndef EXECUTE
 #define EXECUTE
-#include "parserr.h"
+#include "table.h"
 
 ExecuteResult execute_statement(Table *tiny_db, Statement *input);
 

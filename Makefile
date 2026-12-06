@@ -1,8 +1,10 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -std=c11 -g -Iinclude
+SANITIZE = 
+CFLAGS = -Wall -Wextra -std=c11 -g -O1 -Iinclude $(SANITIZE)
+LDFLAGS = 
 TARGET = ct
 
-SRCS = $(addprefix src/, main.c input_buffer.c parser.c table.c execute.c pager.c)
+SRCS = $(addprefix src/, main.c input_buffer.c parser.c table.c execute.c pager.c where.c)
 HEADERS = $(addprefix include/, input_buffer.h parserr.h table.h execute.h pager.h where.h)
 OBJS = $(patsubst src/%.c, build/%.o, $(SRCS))
 
@@ -11,11 +13,13 @@ OBJS = $(patsubst src/%.c, build/%.o, $(SRCS))
 all: $(TARGET)
 
 $(TARGET): $(OBJS)
-	$(CC) $(CFLAGS) -o $@ $(OBJS)
+	$(CC) $(CFLAGS) -o $@ $(OBJS) $(LDFLAGS)
 
-build/%.o: src/%.c $(HEADERS)
-	@mkdir -p build
+build/%.o: src/%.c $(HEADERS) | build
 	$(CC) $(CFLAGS) -c $< -o $@
+
+build:
+	@mkdir -p build
 
 run: $(TARGET)
 	./$(TARGET).exe

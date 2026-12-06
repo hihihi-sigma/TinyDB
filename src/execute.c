@@ -10,13 +10,13 @@ ExecuteResult execute_statement(Table *tiny_db, Statement *input){
         return table_insert(tiny_db, &input->row_to_insert);
     }
     else if(input->type == STATEMENT_SELECT){
-        return table_select_at(tiny_db, &input->where);
+        return table_select_at(tiny_db, input->where);
     }
     else if(input->type == STATEMENT_DELETE){
-        return table_delete_at(tiny_db, &input->where);
+        return table_delete_at(tiny_db, input->where);
     }
     else if(input->type == STATEMENT_UPDATE){
-        return table_update_at(tiny_db, &input->row_to_insert, &input->where);
+        return table_update_at(tiny_db, &input->row_to_insert, input->where);
     }
     return EXECUTE_SUCCESS;
 }

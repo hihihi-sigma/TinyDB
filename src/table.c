@@ -104,49 +104,34 @@ ExecuteResult table_insert(Table *tiny_db, const Row *input){
     return EXECUTE_SUCCESS;
 }
 
-ExecuteResult table_select_at(Table *tiny_db, const WhereClause *where){
-    if(tiny_db == NULL) return EXECUTE_NULL;
+ExecuteResult table_select_at(Table *tiny_db, const WhereClause *sql){
+    if(tiny_db == NULL || sql == NULL) return EXECUTE_NULL;
     bool found = false;
     Row row;
-    if(where->column == WHERE_NONE){
-        for(size_t i = 0;i<tiny_db->num_rows;i++){
+    bool all = false;
+    if(sql->col == WHERE_NONE) all = true;
+    for(size_t i = 0;i<tiny_db->num_rows;i++){
+        bool match = false;
+        deserialize_row(row_slot(tiny_db, i), &row);
+        if(eval_where(sql, &row) || all) match = true;
+        if(match){
             found = true;
-            deserialize_row(row_slot(tiny_db, i), &row);
             Print_Row(&row);
-        }
-        if(tiny_db->num_rows == 0){
-            printf("Table is empty\n");
-            return EXECUTE_SUCCESS;
-        }
-    }
-    else{
-        for(size_t i = 0;i<tiny_db->num_rows;i++){
-            bool match = false;
-            deserialize_row(row_slot(tiny_db, i), &row);
-            if(where->column == WHERE_ID && row.id == where->id) match = true;
-            else if(where->column == WHERE_EMAIL && strcmp(row.email, where->str) == 0) match = true;
-            else if(where->column == WHERE_USERNAME && strcmp(row.username, where->str) == 0) match = true;
-            if(match){
-                found = true;
-                Print_Row(&row);
-            }
         }
     }
     if(!found) return EXECUTE_NOT_FOUND;
     return EXECUTE_SUCCESS;
 }
 
-ExecuteResult table_update_at(Table *tiny_db, Row *input, const WhereClause *where){
-    if(tiny_db == NULL) return EXECUTE_NULL;
+ExecuteResult table_update_at(Table *tiny_db, Row *input, const WhereClause *sql){
+    if(tiny_db == NULL || sql == NULL) return EXECUTE_NULL;
     bool found = false;
     Row row;
     for(size_t i = 0;i<tiny_db->num_rows;i++){
         void *slot = row_slot(tiny_db, i);
         deserialize_row(slot, &row);
         bool match = false;
-        if(where->column == WHERE_ID && row.id == where->id ) match = true;
-        else if(where->column == WHERE_EMAIL && strcmp(row.email, where->str) == 0) match = true;
-        else if(where->column == WHERE_USERNAME && strcmp(row.username, where->str) == 0) match = true;
+        if(eval_where(sql, &row)) match = true;
         if(match){
             found = true;
             input->id = row.id;
@@ -157,16 +142,14 @@ ExecuteResult table_update_at(Table *tiny_db, Row *input, const WhereClause *whe
     return EXECUTE_SUCCESS;
 }
 
-ExecuteResult table_delete_at(Table *tiny_db, const WhereClause *where){
-    if(tiny_db == NULL || where == NULL) return EXECUTE_NULL;
+ExecuteResult table_delete_at(Table *tiny_db, const WhereClause *sql){
+    if(tiny_db == NULL || sql == NULL) return EXECUTE_NULL;
     bool found = false;
     Row row;
     for(size_t i = 0;i<tiny_db->num_rows;i++){
         bool match = false;
         deserialize_row(row_slot(tiny_db, i), &row);
-        if(where->column == WHERE_ID && row.id == where->id) match = true;
-        else if(where->column == WHERE_EMAIL && strcmp(row.email, where->str) == 0) match = true;
-        else if(where->column == WHERE_USERNAME && strcmp(row.username, where->str) == 0) match = true;
+        if(eval_where(sql, &row)) match = true;
         if(match){
             found = true;
             for(size_t j = i;j<tiny_db->num_rows-1;j++){

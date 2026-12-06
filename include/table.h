@@ -5,8 +5,6 @@
 #include<stdbool.h>
 #include<string.h>
 #include<stdio.h>
-#define COLUMN_USERNAME_SIZE 63
-#define COLUMN_EMAIL_SIZE 127
 #define TABLE_MAX_ROWS 1024
 #define ID_SIZE 4
 #define USERNAME_SIZE 64
@@ -15,9 +13,9 @@
 #define USERNAME_OFFSET 4
 #define EMAIL_OFFSET 68
 #define ROW_SIZE 196 // 4 + 64 + 128
-#define ROWS_PER_PAGE 20 // 1 pager size is 4096, each row is 196 => about 20 rows per pge
-#include "where.h"
+#define ROWS_PER_PAGE 20 // 1 pager size is 4096, each row is 196 => about 20 rows per pges
 #include "pager.h"
+#include "parserr.h"
 
 typedef enum{
     EXECUTE_SUCCESS,
@@ -26,12 +24,6 @@ typedef enum{
     EXECUTE_NULL, // if code run into DB null
     EXECUTE_DUPLICATE_ID
 }ExecuteResult; // check that if the statement is executed success or not
-
-typedef struct{
-    uint32_t id;
-    char username[COLUMN_USERNAME_SIZE + 1];
-    char email[COLUMN_EMAIL_SIZE + 1];
-}Row; //
 
 typedef struct{
     size_t num_rows;
@@ -50,11 +42,11 @@ ExecuteResult clear(Table *tiny_db);
 
 ExecuteResult table_insert(Table *tiny_db, const Row *input);
 
-ExecuteResult table_update_at(Table *tiny_db, Row *input, const WhereClause *where);
+ExecuteResult table_update_at(Table *tiny_db, Row *input, const WhereClause *sql);
 
-ExecuteResult table_delete_at(Table *tiny_db, const WhereClause *where);
+ExecuteResult table_delete_at(Table *tiny_db, const WhereClause *sql);
 
-ExecuteResult table_select_at(Table *tiny_db, const WhereClause *where);
+ExecuteResult table_select_at(Table *tiny_db, const WhereClause *sql);
 
 Table *db_open(const char *filename);
 

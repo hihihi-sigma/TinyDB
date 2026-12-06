@@ -1,8 +1,8 @@
 #ifndef PARSERR
 #define PARSERR
-#include "table.h"
 #include "input_buffer.h"
 #include "where.h"
+#include "row.h"
 #include<stdbool.h>
 #include<ctype.h>
 
@@ -28,7 +28,7 @@ typedef enum{
 typedef struct{
     StatementType type;
     Row row_to_insert; // if type = DEL => id = delete this id
-    WhereClause where;
+    WhereClause *where;
 }Statement; // which statemnt and insert
 
 bool is_blank_rest(char *str);
