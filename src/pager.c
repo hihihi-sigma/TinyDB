@@ -26,6 +26,7 @@ Pager *pager_open(const char *filename){
     }
     pager->file_descriptor = fd;
     pager->file_length = (uint32_t)file_length;
+    pager->num_pages = pager->file_length / PAGE_SIZE + (pager->file_length % PAGE_SIZE != 0);
 
     for(size_t i = 0;i<TABLE_MAX_PAGES;i++){
         pager->pages[i] = NULL;
@@ -59,6 +60,7 @@ void *pager_get_pages(Pager *pager, uint32_t page_num){
             }
         }
         pager->pages[page_num] = page;
+        if(page_num >= pager->num_pages) pager->num_pages = page_num + 1;
     }
     return pager->pages[page_num];
 }
@@ -83,7 +85,7 @@ void pager_flush(Pager *pager, uint32_t page_num, uint32_t size){ // flush data 
 
 void pager_close(Pager *pager){
     if(pager == NULL) return;
-    for(int i = 0;i<TABLE_MAX_PAGES;i++){
+    for(uint32_t i = 0;i<pager->num_pages;i++){
         if(pager->pages[i] != NULL){
             free(pager->pages[i]);
             pager->pages[i] = NULL; // even though it is free, we still have to put it back to NULL
@@ -93,4 +95,8 @@ void pager_close(Pager *pager){
         perror("Error closing db file");
     }
     free(pager);
+}
+
+uint32_t get_unused_page_num(Pager *pager){
+    return pager->num_pages++;
 }

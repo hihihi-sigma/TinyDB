@@ -4,7 +4,7 @@
 #define COLUMN_EMAIL_SIZE 127
 #include<stdint.h>
 
-typedef struct{
+typedef struct Row{
     uint32_t id;
     char username[COLUMN_USERNAME_SIZE + 1];
     char email[COLUMN_EMAIL_SIZE + 1];

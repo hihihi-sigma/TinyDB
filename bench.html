@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TinyDB Benchmark Tracker</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --purple: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .container { max-width: 1200px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    button {
+      background: #334155;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.875rem;
+      font-weight: 500;
+    }
+    button:hover { background: #475569; }
+    button.primary { background: var(--accent); color: #0f172a; border-color: var(--accent); font-weight: 600; }
+    button.primary:hover { opacity: 0.9; }
+    button.danger { color: var(--rose); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1.6fr;
+      gap: 20px;
+      margin-bottom: 24px;
+    }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    .card h2 { margin: 0 0 14px 0; font-size: 1.05rem; color: var(--accent); }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .form-group { display: flex; flex-direction: column; gap: 4px; }
+    .form-group.full { grid-column: 1 / -1; }
+    label { font-size: 0.8rem; color: var(--muted); }
+    input, select {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 0.9rem;
+    }
+
+    .filters {
+      display: flex;
+      gap: 12px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.875rem;
+    }
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .op-INSERT { background: rgba(52, 211, 153, 0.15); color: var(--green); }
+    .op-SELECT { background: rgba(56, 189, 248, 0.15); color: var(--accent); }
+    .op-UPDATE { background: rgba(251, 191, 36, 0.15); color: var(--amber); }
+    .op-DELETE { background: rgba(251, 113, 133, 0.15); color: var(--rose); }
+    .engine-tag {
+      background: rgba(167, 139, 250, 0.15);
+      color: var(--purple);
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 0.75rem;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>TinyDB Benchmark Tracker</h1>
+        <div class="subtitle">Lưu trữ & so sánh hiệu năng qua các mốc scale (1e4 &rarr; 1e7) và kiến trúc lưu trữ (Array vs B-Tree)</div>
+      </div>
+      <div class="actions">
+        <button onclick="exportJSON()">Xuất JSON</button>
+        <button onclick="document.getElementById('importFile').click()">Nhập JSON</button>
+        <input type="file" id="importFile" accept=".json" style="display:none" onchange="importJSON(event)" />
+        <button class="danger" onclick="resetDefault()">Khôi phục dữ liệu mẫu</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <h2>+ Thêm kết quả Benchmark</h2>
+        <form id="benchForm" onsubmit="addRecord(event)">
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Kiến trúc (Engine)</label>
+              <select id="engine">
+                <option value="Linear Array">Linear Array</option>
+                <option value="B-Tree">B-Tree</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Thao tác (Operation)</label>
+              <select id="op">
+                <option value="INSERT">INSERT</option>
+                <option value="SELECT">SELECT</option>
+                <option value="UPDATE">UPDATE</option>
+                <option value="DELETE">DELETE</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Số dòng ban đầu (N)</label>
+              <input type="number" id="n" value="10000" required min="1" />
+            </div>
+            <div class="form-group">
+              <label>Số query đo (K)</label>
+              <input type="number" id="k" value="10000" required min="1" />
+            </div>
+            <div class="form-group">
+              <label>Tổng thời gian (ms)</label>
+              <input type="number" step="any" id="totalMs" placeholder="VD: 184.49" required />
+            </div>
+            <div class="form-group">
+              <label>TB mỗi op (&mu;s) — tự tính nếu bỏ trống</label>
+              <input type="number" step="any" id="avgUs" placeholder="Tự động tính" />
+            </div>
+            <div class="form-group full">
+              <label>Ghi chú (VD: Run 1, xóa đầu/cuối, cold cache...)</label>
+              <input type="text" id="note" placeholder="VD: bench_1e4.py, xóa từ đầu id=i" />
+            </div>
+            <div class="form-group full">
+              <button type="submit" class="primary">Lưu kết quả</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Biểu đồ thời gian trung bình mỗi query (&mu;s)</h2>
+        <div class="filters">
+          <select id="chartEngineFilter" onchange="renderAll()">
+            <option value="ALL">Tất cả Engine</option>
+            <option value="Linear Array">Linear Array</option>
+            <option value="B-Tree">B-Tree</option>
+          </select>
+          <select id="chartScaleType" onchange="renderAll()">
+            <option value="linear">Trục Y: Tuyến tính (Linear)</option>
+            <option value="logarithmic">Trục Y: Logarit (Log — tốt khi lên 1e7)</option>
+          </select>
+        </div>
+        <canvas id="benchChart" height="175"></canvas>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Lịch sử các lần chạy</h2>
+      <div class="filters">
+        <select id="tableOpFilter" onchange="renderAll()">
+          <option value="ALL">Tất cả thao tác</option>
+          <option value="INSERT">INSERT</option>
+          <option value="SELECT">SELECT</option>
+          <option value="UPDATE">UPDATE</option>
+          <option value="DELETE">DELETE</option>
+        </select>
+        <select id="tableEngineFilter" onchange="renderAll()">
+          <option value="ALL">Tất cả Engine</option>
+          <option value="Linear Array">Linear Array</option>
+          <option value="B-Tree">B-Tree</option>
+        </select>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Engine</th>
+              <th>Lệnh</th>
+              <th>N (rows)</th>
+              <th>K (queries)</th>
+              <th>Tổng (ms)</th>
+              <th>TB / op (&mu;s)</th>
+              <th>TB / op (ms)</th>
+              <th>Ghi chú</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="tableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "tinydb_benchmarks_v1";
+
+    const DEFAULT_DATA = [
+      // Lần đo 1 (bạn gõ tay)
+      { id: 1, engine: "Linear Array", op: "INSERT", n: 10000, k: 10000, totalMs: 127.22, avgUs: 12.72, note: "Run 1" },
+      { id: 2, engine: "Linear Array", op: "SELECT", n: 10000, k: 500,   totalMs: 22.77,  avgUs: 45.54, note: "Run 1 (K=500)" },
+      { id: 3, engine: "Linear Array", op: "SELECT", n: 10000, k: 10000, totalMs: 207.80, avgUs: 20.78, note: "Run 1 (K=1e4)" },
+      { id: 4, engine: "Linear Array", op: "UPDATE", n: 10000, k: 500,   totalMs: 23.06,  avgUs: 46.12, note: "Run 1 (K=500)" },
+      { id: 5, engine: "Linear Array", op: "UPDATE", n: 10000, k: 10000, totalMs: 192.05, avgUs: 19.21, note: "Run 1 (K=1e4)" },
+      { id: 6, engine: "Linear Array", op: "DELETE", n: 10000, k: 500,   totalMs: 42.18,  avgUs: 84.36, note: "Run 1 (K=500)" },
+      { id: 7, engine: "Linear Array", op: "DELETE", n: 10000, k: 10000, totalMs: 151.33, avgUs: 15.13, note: "Run 1 (K=1e4)" },
+
+      // Lần đo 2 (trong ảnh screenshot)
+      { id: 8,  engine: "Linear Array", op: "INSERT", n: 10000, k: 10000, totalMs: 57.49,  avgUs: 5.75,  note: "Run 2 (ảnh terminal, batch K=500)" },
+      { id: 9,  engine: "Linear Array", op: "SELECT", n: 10000, k: 500,   totalMs: 28.02,  avgUs: 56.04, note: "Run 2 (ảnh terminal, K=500)" },
+      { id: 10, engine: "Linear Array", op: "UPDATE", n: 10000, k: 500,   totalMs: 27.12,  avgUs: 54.24, note: "Run 2 (ảnh terminal, K=500)" },
+      { id: 11, engine: "Linear Array", op: "DELETE", n: 10000, k: 500,   totalMs: 21.74,  avgUs: 43.48, note: "Run 2 (ảnh terminal, K=500)" },
+      { id: 12, engine: "Linear Array", op: "INSERT", n: 10000, k: 10000, totalMs: 54.26,  avgUs: 5.43,  note: "Run 2 (ảnh terminal, batch K=10000)" },
+      { id: 13, engine: "Linear Array", op: "SELECT", n: 10000, k: 10000, totalMs: 184.49, avgUs: 18.45, note: "Run 2 (ảnh terminal, K=10000)" },
+      { id: 14, engine: "Linear Array", op: "UPDATE", n: 10000, k: 10000, totalMs: 186.19, avgUs: 18.62, note: "Run 2 (ảnh terminal, K=10000)" },
+      { id: 15, engine: "Linear Array", op: "DELETE", n: 10000, k: 10000, totalMs: 207.28, avgUs: 20.73, note: "Run 2 (ảnh terminal, K=10000)" }
+    ];
+
+    let records = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [...DEFAULT_DATA];
+    let chartInstance = null;
+
+    function save() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+    }
+
+    function addRecord(e) {
+      e.preventDefault();
+      const engine = document.getElementById("engine").value;
+      const op = document.getElementById("op").value;
+      const n = Number(document.getElementById("n").value);
+      const k = Number(document.getElementById("k").value);
+      const totalMs = Number(document.getElementById("totalMs").value);
+      const avgUsInput = document.getElementById("avgUs").value;
+      const denom = op === "INSERT" ? n : k;
+      const avgUs = avgUsInput !== "" ? Number(avgUsInput) : Number(((totalMs * 1000) / denom).toFixed(2));
+      const note = document.getElementById("note").value.trim();
+
+      records.push({
+        id: Date.now(),
+        engine, op, n, k, totalMs, avgUs, note
+      });
+      save();
+      document.getElementById("totalMs").value = "";
+      document.getElementById("avgUs").value = "";
+      document.getElementById("note").value = "";
+      renderAll();
+    }
+
+    function deleteRecord(id) {
+      records = records.filter(r => r.id !== id);
+      save();
+      renderAll();
+    }
+
+    function resetDefault() {
+      if (!confirm("Khôi phục lại toàn bộ dữ liệu mẫu ban đầu?")) return;
+      records = [...DEFAULT_DATA];
+      save();
+      renderAll();
+    }
+
+    function exportJSON() {
+      const blob = new Blob([JSON.stringify(records, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "tinydb_benchmarks.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function importJSON(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          const parsed = JSON.parse(e.target.result);
+          if (Array.isArray(parsed)) {
+            records = parsed;
+            save();
+            renderAll();
+          }
+        } catch {
+          alert("File JSON không hợp lệ.");
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function renderTable() {
+      const opFilter = document.getElementById("tableOpFilter").value;
+      const engFilter = document.getElementById("tableEngineFilter").value;
+      const tbody = document.getElementById("tableBody");
+      tbody.innerHTML = "";
+
+      const filtered = records.filter(r =>
+        (opFilter === "ALL" || r.op === opFilter) &&
+        (engFilter === "ALL" || r.engine === engFilter)
+      );
+
+      for (const r of filtered) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td><span class="engine-tag">${r.engine}</span></td>
+          <td><span class="badge op-${r.op}">${r.op}</span></td>
+          <td class="mono">${r.n.toLocaleString()}</td>
+          <td class="mono">${r.k.toLocaleString()}</td>
+          <td class="mono">${r.totalMs.toFixed(2)}</td>
+          <td class="mono"><strong>${r.avgUs.toFixed(2)}</strong></td>
+          <td class="mono">${(r.avgUs / 1000).toFixed(4)}</td>
+          <td>${r.note || "-"}</td>
+          <td><button class="danger" style="padding:4px 8px;font-size:0.75rem" onclick="deleteRecord(${r.id})">Xóa</button></td>
+        `;
+        tbody.appendChild(tr);
+      }
+    }
+
+    function renderChart() {
+      const engFilter = document.getElementById("chartEngineFilter").value;
+      const scaleType = document.getElementById("chartScaleType").value;
+
+      const filtered = records.filter(r => engFilter === "ALL" || r.engine === engFilter);
+      const nValues = [...new Set(filtered.map(r => r.n))].sort((a, b) => a - b);
+      const ops = [
+        { name: "INSERT", color: "#34d399" },
+        { name: "SELECT", color: "#38bdf8" },
+        { name: "UPDATE", color: "#fbbf24" },
+        { name: "DELETE", color: "#fb7185" }
+      ];
+
+      const datasets = ops.map(op => ({
+        label: op.name,
+        borderColor: op.color,
+        backgroundColor: op.color,
+        tension: 0.25,
+        data: nValues.map(nVal => {
+          const matches = filtered.filter(r => r.n === nVal && r.op === op.name);
+          if (!matches.length) return null;
+          // Lấy trung bình các lần chạy ở cùng mốc N
+          const avg = matches.reduce((s, x) => s + x.avgUs, 0) / matches.length;
+          return Number(avg.toFixed(2));
+        })
+      }));
+
+      const ctx = document.getElementById("benchChart").getContext("2d");
+      if (chartInstance) chartInstance.destroy();
+
+      chartInstance = new Chart(ctx, {
+        type: "line",
+        data: {
+          labels: nValues.map(n => `N = ${n.toLocaleString()}`),
+          datasets
+        },
+        options: {
+          responsive: true,
+          plugins: {
+            legend: { labels: { color: "#f1f5f9" } }
+          },
+          scales: {
+            x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } },
+            y: {
+              type: scaleType,
+              ticks: { color: "#94a3b8" },
+              grid: { color: "#334155" },
+              title: { display: true, text: "Thời gian TB / op (µs)", color: "#94a3b8" }
+            }
+          }
+        }
+      });
+    }
+
+    function renderAll() {
+      renderTable();
+      renderChart();
+    }
+
+    renderAll();
+  </script>
+</body>
+</html>

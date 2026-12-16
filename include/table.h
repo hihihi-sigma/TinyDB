@@ -5,7 +5,7 @@
 #include<stdbool.h>
 #include<string.h>
 #include<stdio.h>
-#define TABLE_MAX_ROWS 1024
+#define TABLE_MAX_ROWS 10000005
 #define ID_SIZE 4
 #define USERNAME_SIZE 64
 #define EMAIL_SIZE 128
@@ -16,6 +16,9 @@
 #define ROWS_PER_PAGE 20 // 1 pager size is 4096, each row is 196 => about 20 rows per pges
 #include "pager.h"
 #include "parserr.h"
+#include "btree.h"
+#include "row.h"
+#include "cursor.h"
 
 typedef enum{
     EXECUTE_SUCCESS,
@@ -25,8 +28,8 @@ typedef enum{
     EXECUTE_DUPLICATE_ID
 }ExecuteResult; // check that if the statement is executed success or not
 
-typedef struct{
-    size_t num_rows;
+typedef struct Table{
+    uint32_t root_page_num;
     Pager *pager;
 }Table; // where to store the data of each row
 
