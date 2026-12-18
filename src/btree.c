@@ -229,10 +229,11 @@ void internal_node_insert(Table *table, uint32_t parent_page_num, uint32_t child
     if(index == original_num_keys){
         void *right_child = pager_get_pages(table->pager, right_child_page_num);
         if(get_node_max_key(table, right_child) < child_max_key){
+            uint32_t old_right_max = get_node_max_key(table, right_child);
+            *internal_node_num_cells(parent) = original_num_keys + 1;
             *internal_node_child(parent, original_num_keys) = right_child_page_num;
-            *internal_node_key(parent, original_num_keys) = get_node_max_key(table, right_child);
+            *internal_node_key(parent, original_num_keys) = old_right_max;
             *internal_node_right_child(parent) = child_page_num;
-            *internal_node_num_cells(parent) += 1;
             *node_parent(child) = parent_page_num;
             return;
         }
@@ -251,35 +252,55 @@ void internal_node_insert(Table *table, uint32_t parent_page_num, uint32_t child
 void leaf_node_split_and_insert(Cursor *cursor, uint32_t key, Row *row){
     void *old_node = pager_get_pages(cursor->table->pager, cursor->page_num);
     uint32_t old_max = get_node_max_key(cursor->table, old_node);
+    uint32_t num_cells = *leaf_node_num_cells(old_node);
+
+    uint32_t total = num_cells + 1;
+    uint32_t *keys = malloc(total * sizeof(uint32_t));
+    Row *rows = malloc(total * sizeof(Row));
+
+    uint32_t pos = cursor->cell_num;
+    if (pos > num_cells) pos = num_cells;
+
+    for (uint32_t i = 0; i < pos; i++) {
+        keys[i] = *leaf_node_key(old_node, i);
+        deserialize_row(leaf_node_value(old_node, i), &rows[i]);
+    }
+    keys[pos] = key;
+    rows[pos] = *row;
+    for (uint32_t i = pos; i < num_cells; i++) {
+        keys[i + 1] = *leaf_node_key(old_node, i);
+        deserialize_row(leaf_node_value(old_node, i), &rows[i + 1]);
+    }
+
     uint32_t new_page_num = get_unused_page_num(cursor->table->pager);
     void *new_node = pager_get_pages(cursor->table->pager, new_page_num);
     initialize_leaf_node(new_node);
     *node_parent(new_node) = *node_parent(old_node);
     *leaf_node_next_leaf(new_node) = *leaf_node_next_leaf(old_node);
     *leaf_node_next_leaf(old_node) = new_page_num;
-    for(int32_t i = LEAF_NODE_MAX_CELLS; i >= 0; i--){
-        void *destination_node;
-        if((uint32_t)i >= LEAF_NODE_LEFT_SPLIT_COUNT) destination_node = new_node;
-        else destination_node = old_node;
-        uint32_t index_within_node = (uint32_t)i % LEAF_NODE_LEFT_SPLIT_COUNT;
-        void *destination = leaf_node_cell(destination_node, index_within_node);
-        if((uint32_t)i == cursor->cell_num){
-            *leaf_node_key(destination_node, index_within_node) = key;
-            serialize_row(row, leaf_node_value(destination_node, index_within_node));
-        }
-        else if((uint32_t)i > cursor->cell_num){
-            memcpy(destination, leaf_node_cell(old_node, (uint32_t)(i-1)), LEAF_NODE_CELL_SIZE);
-        }
-        else{
-            memcpy(destination, leaf_node_cell(old_node, (uint32_t)i), LEAF_NODE_CELL_SIZE);
-        }
+
+    uint32_t left_count = total / 2 + (total % 2);
+    uint32_t right_count = total - left_count;
+
+    *leaf_node_num_cells(old_node) = 0;
+    for (uint32_t i = 0; i < left_count; i++) {
+        *leaf_node_key(old_node, i) = keys[i];
+        serialize_row(&rows[i], leaf_node_value(old_node, i));
     }
-    *leaf_node_num_cells(old_node) = LEAF_NODE_LEFT_SPLIT_COUNT;
-    *leaf_node_num_cells(new_node) = LEAF_NODE_RIGHT_SPLIT_COUNT;
-    if(is_node_root(old_node)){
+    *leaf_node_num_cells(old_node) = left_count;
+
+    for (uint32_t i = 0; i < right_count; i++) {
+        *leaf_node_key(new_node, i) = keys[left_count + i];
+        serialize_row(&rows[left_count + i], leaf_node_value(new_node, i));
+    }
+    *leaf_node_num_cells(new_node) = right_count;
+
+    free(keys);
+    free(rows);
+
+    if (is_node_root(old_node)) {
         create_new_root(cursor->table, new_page_num);
-    }
-    else{
+    } else {
         uint32_t parent_page_num = *node_parent(old_node);
         uint32_t new_max = get_node_max_key(cursor->table, old_node);
         void *parent = pager_get_pages(cursor->table->pager, parent_page_num);

@@ -5,7 +5,7 @@
 #include<stdlib.h>
 #include<unistd.h>
 #define PAGE_SIZE 4096
-#define TABLE_MAX_PAGES 524288
+#define TABLE_MAX_PAGES 2097152
 
 typedef struct{
     int file_descriptor;

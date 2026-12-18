@@ -35,11 +35,11 @@ bool eval_where(const WhereClause *where, const Row *row){
     }
     switch(where->col){
         case WHERE_ID:
-            return com_int(where->id, where->op, row->id);
+            return com_int(row->id, where->op, where->id);
         case WHERE_EMAIL:
-            return com_str(where->str, where->op, row->email);
+            return com_str(row->email, where->op, where->str);
         case WHERE_USERNAME:
-            return com_str(where->str, where->op, row->username);
+            return com_str(row->username, where->op, where->str);
         case WHERE_NONE:
             return true;
     }

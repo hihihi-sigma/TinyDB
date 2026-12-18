@@ -1,5 +1,5 @@
-#ifndef TINYDB_ROW_H
-#define TINYDB_ROW_H
+#ifndef TABLE
+#define TABLE
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
@@ -42,6 +42,18 @@ void printid(Table *tiny_db, size_t id);
 bool table_has_id(Table *tiny_db, size_t id);
 
 ExecuteResult clear(Table *tiny_db);
+
+typedef struct {
+    bool has_start;
+    Cursor *cursor;
+    bool has_end;
+    uint32_t end_val;
+    bool end_inclusive;
+} IdRange;
+
+bool is_exact_id_eq(const WhereClause *sql);
+
+bool is_id_range_cond(const WhereClause *sql);
 
 ExecuteResult table_insert(Table *tiny_db, const Row *input);
 

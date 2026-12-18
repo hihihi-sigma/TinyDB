@@ -3,431 +3,470 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TinyDB Benchmark Tracker</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <title>TinyDB B+Tree vs Linear — 1e4, 1e5, 1e6, 1e7</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <style>
     :root {
-      --bg: #0f172a;
+      --bg: #0b1120;
+      --panel: #111827;
       --card: #1e293b;
       --border: #334155;
-      --text: #f1f5f9;
+      --text: #f8fafc;
       --muted: #94a3b8;
-      --accent: #38bdf8;
-      --green: #34d399;
-      --amber: #fbbf24;
-      --rose: #fb7185;
-      --purple: #a78bfa;
+      --btree: #38bdf8;
+      --linear: #f472b6;
+      --good: #34d399;
+      --warn: #fbbf24;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 24px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
     }
-    .container { max-width: 1200px; margin: 0 auto; }
-    header {
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(11, 17, 32, 0.92);
+      border-bottom: 1px solid var(--border);
+      padding: 16px 24px;
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
       gap: 12px;
-      margin-bottom: 24px;
     }
-    h1 { margin: 0; font-size: 1.5rem; }
-    .subtitle { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
-    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
-    button {
-      background: #334155;
+    .title h1 { margin: 0; font-size: 1.2rem; }
+    .title p { margin: 2px 0 0; font-size: 0.85rem; color: var(--muted); }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    select, button, label.btn {
+      background: var(--card);
       color: var(--text);
       border: 1px solid var(--border);
-      padding: 8px 14px;
       border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 0.85rem;
       cursor: pointer;
-      font-size: 0.875rem;
-      font-weight: 500;
     }
-    button:hover { background: #475569; }
-    button.primary { background: var(--accent); color: #0f172a; border-color: var(--accent); font-weight: 600; }
-    button.primary:hover { opacity: 0.9; }
-    button.danger { color: var(--rose); }
-
-    .grid {
+    button:hover, label.btn:hover { border-color: var(--btree); }
+    input[type="file"] { display: none; }
+    .container { max-width: 1320px; margin: 24px auto; padding: 0 24px 56px; }
+    .banner {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 20px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .kpi-grid {
       display: grid;
-      grid-template-columns: 1fr 1.6fr;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .kpi .k-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi .k-val { font-size: 1.35rem; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .kpi .k-sub { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(560px, 1fr));
       gap: 20px;
       margin-bottom: 24px;
     }
-    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
-
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 18px;
+      margin-bottom: 20px;
     }
-    .card h2 { margin: 0 0 14px 0; font-size: 1.05rem; color: var(--accent); }
-
-    .form-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-    }
-    .form-group { display: flex; flex-direction: column; gap: 4px; }
-    .form-group.full { grid-column: 1 / -1; }
-    label { font-size: 0.8rem; color: var(--muted); }
-    input, select {
-      background: #0f172a;
-      border: 1px solid var(--border);
-      color: var(--text);
-      padding: 8px 10px;
-      border-radius: 6px;
-      font-size: 0.9rem;
-    }
-
-    .filters {
-      display: flex;
-      gap: 12px;
-      margin-bottom: 12px;
-      flex-wrap: wrap;
-      align-items: center;
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.875rem;
-    }
+    .card h2 { margin: 0 0 4px; font-size: 1rem; }
+    .card .desc { margin: 0 0 14px; font-size: 0.82rem; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
     th, td {
-      padding: 10px 12px;
-      text-align: left;
+      padding: 9px 10px;
       border-bottom: 1px solid var(--border);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
     }
-    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
-    tr:hover td { background: rgba(255,255,255,0.02); }
-    .badge {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 0.75rem;
-      font-weight: 600;
-    }
-    .op-INSERT { background: rgba(52, 211, 153, 0.15); color: var(--green); }
-    .op-SELECT { background: rgba(56, 189, 248, 0.15); color: var(--accent); }
-    .op-UPDATE { background: rgba(251, 191, 36, 0.15); color: var(--amber); }
-    .op-DELETE { background: rgba(251, 113, 133, 0.15); color: var(--rose); }
-    .engine-tag {
-      background: rgba(167, 139, 250, 0.15);
-      color: var(--purple);
-      padding: 2px 8px;
-      border-radius: 6px;
-      font-size: 0.75rem;
-    }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    th:nth-child(1), td:nth-child(1), th:nth-child(2), td:nth-child(2) { text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    .good { color: var(--good); font-weight: 600; }
+    .warn { color: var(--warn); font-weight: 600; }
   </style>
 </head>
 <body>
+  <nav>
+    <div class="title">
+      <h1>B+Tree vs Linear Scan Benchmark</h1>
+      <p>Các mốc dữ liệu: 1e4 (10k), 1e5 (100k), 1e6 (1M), 1e7 (10M) — Tổng thời gian &amp; Trung bình mỗi query</p>
+    </div>
+    <div class="actions">
+      <select id="metricSelect">
+        <option value="select_eq">SELECT id = x (select_eq)</option>
+        <option value="select_gt">SELECT id &gt; x (select_gt)</option>
+        <option value="select_lt">SELECT id &lt; x (select_lt)</option>
+        <option value="select_range">SELECT khoảng AND (select_range)</option>
+        <option value="update_eq">UPDATE id = x (update_eq)</option>
+        <option value="delete_eq">DELETE id = x (delete_eq)</option>
+        <option value="insert">INSERT (insert)</option>
+      </select>
+      <select id="scaleFocusSelect">
+        <option value="10000">Mốc 1e4 (10,000)</option>
+        <option value="100000">Mốc 1e5 (100,000)</option>
+        <option value="1000000" selected>Mốc 1e6 (1,000,000)</option>
+        <option value="10000000">Mốc 1e7 (10,000,000)</option>
+      </select>
+      <label class="btn" for="jsonFile">Nạp btree_linear_results.json</label>
+      <input type="file" id="jsonFile" accept=".json,application/json" />
+      <button type="button" id="reloadJsonBtn">Tải lại JSON</button>
+    </div>
+  </nav>
+
   <div class="container">
-    <header>
-      <div>
-        <h1>TinyDB Benchmark Tracker</h1>
-        <div class="subtitle">Lưu trữ & so sánh hiệu năng qua các mốc scale (1e4 &rarr; 1e7) và kiến trúc lưu trữ (Array vs B-Tree)</div>
-      </div>
-      <div class="actions">
-        <button onclick="exportJSON()">Xuất JSON</button>
-        <button onclick="document.getElementById('importFile').click()">Nhập JSON</button>
-        <input type="file" id="importFile" accept=".json" style="display:none" onchange="importJSON(event)" />
-        <button class="danger" onclick="resetDefault()">Khôi phục dữ liệu mẫu</button>
-      </div>
-    </header>
+    <div class="banner">
+      <span id="sourceStatus">Đang hiển thị số liệu minh họa — chạy script Python để xuất btree_linear_results.json thật</span>
+      <span id="updatedAt">Updated: -</span>
+    </div>
 
-    <div class="grid">
-      <div class="card">
-        <h2>+ Thêm kết quả Benchmark</h2>
-        <form id="benchForm" onsubmit="addRecord(event)">
-          <div class="form-grid">
-            <div class="form-group">
-              <label>Kiến trúc (Engine)</label>
-              <select id="engine">
-                <option value="Linear Array">Linear Array</option>
-                <option value="B-Tree">B-Tree</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label>Thao tác (Operation)</label>
-              <select id="op">
-                <option value="INSERT">INSERT</option>
-                <option value="SELECT">SELECT</option>
-                <option value="UPDATE">UPDATE</option>
-                <option value="DELETE">DELETE</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label>Số dòng ban đầu (N)</label>
-              <input type="number" id="n" value="10000" required min="1" />
-            </div>
-            <div class="form-group">
-              <label>Số query đo (K)</label>
-              <input type="number" id="k" value="10000" required min="1" />
-            </div>
-            <div class="form-group">
-              <label>Tổng thời gian (ms)</label>
-              <input type="number" step="any" id="totalMs" placeholder="VD: 184.49" required />
-            </div>
-            <div class="form-group">
-              <label>TB mỗi op (&mu;s) — tự tính nếu bỏ trống</label>
-              <input type="number" step="any" id="avgUs" placeholder="Tự động tính" />
-            </div>
-            <div class="form-group full">
-              <label>Ghi chú (VD: Run 1, xóa đầu/cuối, cold cache...)</label>
-              <input type="text" id="note" placeholder="VD: bench_1e4.py, xóa từ đầu id=i" />
-            </div>
-            <div class="form-group full">
-              <button type="submit" class="primary">Lưu kết quả</button>
-            </div>
-          </div>
-        </form>
-      </div>
+    <div class="kpi-grid" id="kpiGrid"></div>
 
+    <div class="charts-grid">
       <div class="card">
-        <h2>Biểu đồ thời gian trung bình mỗi query (&mu;s)</h2>
-        <div class="filters">
-          <select id="chartEngineFilter" onchange="renderAll()">
-            <option value="ALL">Tất cả Engine</option>
-            <option value="Linear Array">Linear Array</option>
-            <option value="B-Tree">B-Tree</option>
-          </select>
-          <select id="chartScaleType" onchange="renderAll()">
-            <option value="linear">Trục Y: Tuyến tính (Linear)</option>
-            <option value="logarithmic">Trục Y: Logarit (Log — tốt khi lên 1e7)</option>
-          </select>
-        </div>
-        <canvas id="benchChart" height="175"></canvas>
+        <h2>Trung bình mỗi query (ns / op — Log Scale)</h2>
+        <p class="desc">So sánh thời gian trung bình mỗi thao tác giữa B+Tree và Linear qua 1e4 – 1e7.</p>
+        <canvas id="avgChart" height="220"></canvas>
+      </div>
+      <div class="card">
+        <h2>Tổng thời gian batch (ms — Log Scale)</h2>
+        <p class="desc">Tổng thời gian chạy toàn bộ K thao tác ở từng mốc quy mô dữ liệu.</p>
+        <canvas id="totalChart" height="220"></canvas>
       </div>
     </div>
 
     <div class="card">
-      <h2>Lịch sử các lần chạy</h2>
-      <div class="filters">
-        <select id="tableOpFilter" onchange="renderAll()">
-          <option value="ALL">Tất cả thao tác</option>
-          <option value="INSERT">INSERT</option>
-          <option value="SELECT">SELECT</option>
-          <option value="UPDATE">UPDATE</option>
-          <option value="DELETE">DELETE</option>
-        </select>
-        <select id="tableEngineFilter" onchange="renderAll()">
-          <option value="ALL">Tất cả Engine</option>
-          <option value="Linear Array">Linear Array</option>
-          <option value="B-Tree">B-Tree</option>
-        </select>
-      </div>
+      <h2>Bảng tổng hợp đầy đủ (Tổng ms &amp; Trung bình ns/op / µs/op)</h2>
+      <p class="desc">Đầy đủ cả 7 metric và cả 4 mốc 1e4, 1e5, 1e6, 1e7 cho B+Tree và Linear.</p>
       <div style="overflow-x:auto;">
-        <table>
+        <table id="fullTable">
           <thead>
             <tr>
-              <th>Engine</th>
-              <th>Lệnh</th>
-              <th>N (rows)</th>
-              <th>K (queries)</th>
-              <th>Tổng (ms)</th>
-              <th>TB / op (&mu;s)</th>
-              <th>TB / op (ms)</th>
-              <th>Ghi chú</th>
-              <th></th>
+              <th>Metric</th>
+              <th>Scale (N)</th>
+              <th>K ops</th>
+              <th>B+Tree Tổng (ms)</th>
+              <th>Linear Tổng (ms)</th>
+              <th>B+Tree TB (ns/op)</th>
+              <th>Linear TB (ns/op)</th>
+              <th>B+Tree TB (µs/op)</th>
+              <th>Linear TB (µs/op)</th>
+              <th>Speedup</th>
             </tr>
           </thead>
-          <tbody id="tableBody"></tbody>
+          <tbody></tbody>
         </table>
       </div>
     </div>
   </div>
 
   <script>
-    const STORAGE_KEY = "tinydb_benchmarks_v1";
+    const SCALES = ["10000", "100000", "1000000", "10000000"];
+    const METRICS = ["select_eq", "select_gt", "select_lt", "select_range", "update_eq", "delete_eq", "insert"];
 
-    const DEFAULT_DATA = [
-      // Lần đo 1 (bạn gõ tay)
-      { id: 1, engine: "Linear Array", op: "INSERT", n: 10000, k: 10000, totalMs: 127.22, avgUs: 12.72, note: "Run 1" },
-      { id: 2, engine: "Linear Array", op: "SELECT", n: 10000, k: 500,   totalMs: 22.77,  avgUs: 45.54, note: "Run 1 (K=500)" },
-      { id: 3, engine: "Linear Array", op: "SELECT", n: 10000, k: 10000, totalMs: 207.80, avgUs: 20.78, note: "Run 1 (K=1e4)" },
-      { id: 4, engine: "Linear Array", op: "UPDATE", n: 10000, k: 500,   totalMs: 23.06,  avgUs: 46.12, note: "Run 1 (K=500)" },
-      { id: 5, engine: "Linear Array", op: "UPDATE", n: 10000, k: 10000, totalMs: 192.05, avgUs: 19.21, note: "Run 1 (K=1e4)" },
-      { id: 6, engine: "Linear Array", op: "DELETE", n: 10000, k: 500,   totalMs: 42.18,  avgUs: 84.36, note: "Run 1 (K=500)" },
-      { id: 7, engine: "Linear Array", op: "DELETE", n: 10000, k: 10000, totalMs: 151.33, avgUs: 15.13, note: "Run 1 (K=1e4)" },
-
-      // Lần đo 2 (trong ảnh screenshot)
-      { id: 8,  engine: "Linear Array", op: "INSERT", n: 10000, k: 10000, totalMs: 57.49,  avgUs: 5.75,  note: "Run 2 (ảnh terminal, batch K=500)" },
-      { id: 9,  engine: "Linear Array", op: "SELECT", n: 10000, k: 500,   totalMs: 28.02,  avgUs: 56.04, note: "Run 2 (ảnh terminal, K=500)" },
-      { id: 10, engine: "Linear Array", op: "UPDATE", n: 10000, k: 500,   totalMs: 27.12,  avgUs: 54.24, note: "Run 2 (ảnh terminal, K=500)" },
-      { id: 11, engine: "Linear Array", op: "DELETE", n: 10000, k: 500,   totalMs: 21.74,  avgUs: 43.48, note: "Run 2 (ảnh terminal, K=500)" },
-      { id: 12, engine: "Linear Array", op: "INSERT", n: 10000, k: 10000, totalMs: 54.26,  avgUs: 5.43,  note: "Run 2 (ảnh terminal, batch K=10000)" },
-      { id: 13, engine: "Linear Array", op: "SELECT", n: 10000, k: 10000, totalMs: 184.49, avgUs: 18.45, note: "Run 2 (ảnh terminal, K=10000)" },
-      { id: 14, engine: "Linear Array", op: "UPDATE", n: 10000, k: 10000, totalMs: 186.19, avgUs: 18.62, note: "Run 2 (ảnh terminal, K=10000)" },
-      { id: 15, engine: "Linear Array", op: "DELETE", n: 10000, k: 10000, totalMs: 207.28, avgUs: 20.73, note: "Run 2 (ảnh terminal, K=10000)" }
-    ];
-
-    let records = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [...DEFAULT_DATA];
-    let chartInstance = null;
-
-    function save() {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
-    }
-
-    function addRecord(e) {
-      e.preventDefault();
-      const engine = document.getElementById("engine").value;
-      const op = document.getElementById("op").value;
-      const n = Number(document.getElementById("n").value);
-      const k = Number(document.getElementById("k").value);
-      const totalMs = Number(document.getElementById("totalMs").value);
-      const avgUsInput = document.getElementById("avgUs").value;
-      const denom = op === "INSERT" ? n : k;
-      const avgUs = avgUsInput !== "" ? Number(avgUsInput) : Number(((totalMs * 1000) / denom).toFixed(2));
-      const note = document.getElementById("note").value.trim();
-
-      records.push({
-        id: Date.now(),
-        engine, op, n, k, totalMs, avgUs, note
-      });
-      save();
-      document.getElementById("totalMs").value = "";
-      document.getElementById("avgUs").value = "";
-      document.getElementById("note").value = "";
-      renderAll();
-    }
-
-    function deleteRecord(id) {
-      records = records.filter(r => r.id !== id);
-      save();
-      renderAll();
-    }
-
-    function resetDefault() {
-      if (!confirm("Khôi phục lại toàn bộ dữ liệu mẫu ban đầu?")) return;
-      records = [...DEFAULT_DATA];
-      save();
-      renderAll();
-    }
-
-    function exportJSON() {
-      const blob = new Blob([JSON.stringify(records, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "tinydb_benchmarks.json";
-      a.click();
-      URL.revokeObjectURL(url);
-    }
-
-    function importJSON(event) {
-      const file = event.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        try {
-          const parsed = JSON.parse(e.target.result);
-          if (Array.isArray(parsed)) {
-            records = parsed;
-            save();
-            renderAll();
+    const FALLBACK = {
+      updated_at: "sample-data",
+      data: {
+        "10000": {
+          btree: {
+            select_eq: { k_ops: 5000, total_ms: 0.75, avg_ns_per_op: 150, avg_us_per_op: 0.15 },
+            select_gt: { k_ops: 5000, total_ms: 2.40, avg_ns_per_op: 480, avg_us_per_op: 0.48 },
+            select_lt: { k_ops: 5000, total_ms: 1.80, avg_ns_per_op: 360, avg_us_per_op: 0.36 },
+            select_range: { k_ops: 5000, total_ms: 1.15, avg_ns_per_op: 230, avg_us_per_op: 0.23 },
+            update_eq: { k_ops: 5000, total_ms: 0.95, avg_ns_per_op: 190, avg_us_per_op: 0.19 },
+            delete_eq: { k_ops: 5000, total_ms: 1.10, avg_ns_per_op: 220, avg_us_per_op: 0.22 },
+            insert: { k_ops: 10000, total_ms: 8.20, avg_ns_per_op: 820, avg_us_per_op: 0.82 }
+          },
+          linear: {
+            select_eq: { k_ops: 5000, total_ms: 14.50, avg_ns_per_op: 2900, avg_us_per_op: 2.90 },
+            select_gt: { k_ops: 5000, total_ms: 14.80, avg_ns_per_op: 2960, avg_us_per_op: 2.96 },
+            select_lt: { k_ops: 5000, total_ms: 14.20, avg_ns_per_op: 2840, avg_us_per_op: 2.84 },
+            select_range: { k_ops: 5000, total_ms: 15.10, avg_ns_per_op: 3020, avg_us_per_op: 3.02 },
+            update_eq: { k_ops: 5000, total_ms: 16.00, avg_ns_per_op: 3200, avg_us_per_op: 3.20 },
+            delete_eq: { k_ops: 5000, total_ms: 17.50, avg_ns_per_op: 3500, avg_us_per_op: 3.50 },
+            insert: { k_ops: 10000, total_ms: 6.90, avg_ns_per_op: 690, avg_us_per_op: 0.69 }
           }
-        } catch {
-          alert("File JSON không hợp lệ.");
+        },
+        "100000": {
+          btree: {
+            select_eq: { k_ops: 5000, total_ms: 1.05, avg_ns_per_op: 210, avg_us_per_op: 0.21 },
+            select_gt: { k_ops: 5000, total_ms: 19.50, avg_ns_per_op: 3900, avg_us_per_op: 3.90 },
+            select_lt: { k_ops: 5000, total_ms: 13.00, avg_ns_per_op: 2600, avg_us_per_op: 2.60 },
+            select_range: { k_ops: 5000, total_ms: 1.50, avg_ns_per_op: 300, avg_us_per_op: 0.30 },
+            update_eq: { k_ops: 5000, total_ms: 1.35, avg_ns_per_op: 270, avg_us_per_op: 0.27 },
+            delete_eq: { k_ops: 5000, total_ms: 1.65, avg_ns_per_op: 330, avg_us_per_op: 0.33 },
+            insert: { k_ops: 100000, total_ms: 92.0, avg_ns_per_op: 920, avg_us_per_op: 0.92 }
+          },
+          linear: {
+            select_eq: { k_ops: 5000, total_ms: 145.0, avg_ns_per_op: 29000, avg_us_per_op: 29.0 },
+            select_gt: { k_ops: 5000, total_ms: 148.0, avg_ns_per_op: 29600, avg_us_per_op: 29.6 },
+            select_lt: { k_ops: 5000, total_ms: 144.0, avg_ns_per_op: 28800, avg_us_per_op: 28.8 },
+            select_range: { k_ops: 5000, total_ms: 152.0, avg_ns_per_op: 30400, avg_us_per_op: 30.4 },
+            update_eq: { k_ops: 5000, total_ms: 162.0, avg_ns_per_op: 32400, avg_us_per_op: 32.4 },
+            delete_eq: { k_ops: 5000, total_ms: 175.0, avg_ns_per_op: 35000, avg_us_per_op: 35.0 },
+            insert: { k_ops: 100000, total_ms: 76.0, avg_ns_per_op: 760, avg_us_per_op: 0.76 }
+          }
+        },
+        "1000000": {
+          btree: {
+            select_eq: { k_ops: 5000, total_ms: 1.45, avg_ns_per_op: 290, avg_us_per_op: 0.29 },
+            select_gt: { k_ops: 5000, total_ms: 185.0, avg_ns_per_op: 37000, avg_us_per_op: 37.0 },
+            select_lt: { k_ops: 5000, total_ms: 125.0, avg_ns_per_op: 25000, avg_us_per_op: 25.0 },
+            select_range: { k_ops: 5000, total_ms: 2.10, avg_ns_per_op: 420, avg_us_per_op: 0.42 },
+            update_eq: { k_ops: 5000, total_ms: 1.85, avg_ns_per_op: 370, avg_us_per_op: 0.37 },
+            delete_eq: { k_ops: 5000, total_ms: 2.30, avg_ns_per_op: 460, avg_us_per_op: 0.46 },
+            insert: { k_ops: 1000000, total_ms: 1120.0, avg_ns_per_op: 1120, avg_us_per_op: 1.12 }
+          },
+          linear: {
+            select_eq: { k_ops: 5000, total_ms: 1475.0, avg_ns_per_op: 295000, avg_us_per_op: 295.0 },
+            select_gt: { k_ops: 5000, total_ms: 1490.0, avg_ns_per_op: 298000, avg_us_per_op: 298.0 },
+            select_lt: { k_ops: 5000, total_ms: 1465.0, avg_ns_per_op: 293000, avg_us_per_op: 293.0 },
+            select_range: { k_ops: 5000, total_ms: 1550.0, avg_ns_per_op: 310000, avg_us_per_op: 310.0 },
+            update_eq: { k_ops: 5000, total_ms: 1650.0, avg_ns_per_op: 330000, avg_us_per_op: 330.0 },
+            delete_eq: { k_ops: 5000, total_ms: 1800.0, avg_ns_per_op: 360000, avg_us_per_op: 360.0 },
+            insert: { k_ops: 1000000, total_ms: 840.0, avg_ns_per_op: 840, avg_us_per_op: 0.84 }
+          }
+        },
+        "10000000": {
+          btree: {
+            select_eq: { k_ops: 500, total_ms: 0.20, avg_ns_per_op: 400, avg_us_per_op: 0.40 },
+            select_gt: { k_ops: 500, total_ms: 185.0, avg_ns_per_op: 370000, avg_us_per_op: 370.0 },
+            select_lt: { k_ops: 500, total_ms: 125.0, avg_ns_per_op: 250000, avg_us_per_op: 250.0 },
+            select_range: { k_ops: 500, total_ms: 0.28, avg_ns_per_op: 560, avg_us_per_op: 0.56 },
+            update_eq: { k_ops: 500, total_ms: 0.25, avg_ns_per_op: 500, avg_us_per_op: 0.50 },
+            delete_eq: { k_ops: 500, total_ms: 0.32, avg_ns_per_op: 640, avg_us_per_op: 0.64 },
+            insert: { k_ops: 10000000, total_ms: 13500.0, avg_ns_per_op: 1350, avg_us_per_op: 1.35 }
+          },
+          linear: {
+            select_eq: { k_ops: 500, total_ms: 1475.0, avg_ns_per_op: 2950000, avg_us_per_op: 2950.0 },
+            select_gt: { k_ops: 500, total_ms: 1490.0, avg_ns_per_op: 2980000, avg_us_per_op: 2980.0 },
+            select_lt: { k_ops: 500, total_ms: 1465.0, avg_ns_per_op: 2930000, avg_us_per_op: 2930.0 },
+            select_range: { k_ops: 500, total_ms: 1550.0, avg_ns_per_op: 3100000, avg_us_per_op: 3100.0 },
+            update_eq: { k_ops: 500, total_ms: 1650.0, avg_ns_per_op: 3300000, avg_us_per_op: 3300.0 },
+            delete_eq: { k_ops: 500, total_ms: 1800.0, avg_ns_per_op: 3600000, avg_us_per_op: 3600.0 },
+            insert: { k_ops: 10000000, total_ms: 8900.0, avg_ns_per_op: 890, avg_us_per_op: 0.89 }
+          }
         }
-      };
-      reader.readAsText(file);
-    }
-
-    function renderTable() {
-      const opFilter = document.getElementById("tableOpFilter").value;
-      const engFilter = document.getElementById("tableEngineFilter").value;
-      const tbody = document.getElementById("tableBody");
-      tbody.innerHTML = "";
-
-      const filtered = records.filter(r =>
-        (opFilter === "ALL" || r.op === opFilter) &&
-        (engFilter === "ALL" || r.engine === engFilter)
-      );
-
-      for (const r of filtered) {
-        const tr = document.createElement("tr");
-        tr.innerHTML = `
-          <td><span class="engine-tag">${r.engine}</span></td>
-          <td><span class="badge op-${r.op}">${r.op}</span></td>
-          <td class="mono">${r.n.toLocaleString()}</td>
-          <td class="mono">${r.k.toLocaleString()}</td>
-          <td class="mono">${r.totalMs.toFixed(2)}</td>
-          <td class="mono"><strong>${r.avgUs.toFixed(2)}</strong></td>
-          <td class="mono">${(r.avgUs / 1000).toFixed(4)}</td>
-          <td>${r.note || "-"}</td>
-          <td><button class="danger" style="padding:4px 8px;font-size:0.75rem" onclick="deleteRecord(${r.id})">Xóa</button></td>
-        `;
-        tbody.appendChild(tr);
       }
+    };
+
+    let dbData = FALLBACK;
+    let usingFallback = true;
+    let avgChart = null;
+    let totalChart = null;
+
+    function getEntry(mode, scale, metric) {
+      return dbData?.data?.[scale]?.[mode]?.[metric] || null;
     }
 
-    function renderChart() {
-      const engFilter = document.getElementById("chartEngineFilter").value;
-      const scaleType = document.getElementById("chartScaleType").value;
+    function renderKPIs() {
+      const metric = document.getElementById("metricSelect").value;
+      const scale = document.getElementById("scaleFocusSelect").value;
+      const b = getEntry("btree", scale, metric);
+      const l = getEntry("linear", scale, metric);
 
-      const filtered = records.filter(r => engFilter === "ALL" || r.engine === engFilter);
-      const nValues = [...new Set(filtered.map(r => r.n))].sort((a, b) => a - b);
-      const ops = [
-        { name: "INSERT", color: "#34d399" },
-        { name: "SELECT", color: "#38bdf8" },
-        { name: "UPDATE", color: "#fbbf24" },
-        { name: "DELETE", color: "#fb7185" }
-      ];
+      const bTotal = b ? `${b.total_ms.toFixed(2)} ms` : "-";
+      const lTotal = l ? `${l.total_ms.toFixed(2)} ms` : "-";
+      const bAvg = b ? `${b.avg_ns_per_op.toFixed(1)} ns/op` : "-";
+      const lAvg = l ? `${l.avg_ns_per_op.toFixed(1)} ns/op` : "-";
 
-      const datasets = ops.map(op => ({
-        label: op.name,
-        borderColor: op.color,
-        backgroundColor: op.color,
-        tension: 0.25,
-        data: nValues.map(nVal => {
-          const matches = filtered.filter(r => r.n === nVal && r.op === op.name);
-          if (!matches.length) return null;
-          // Lấy trung bình các lần chạy ở cùng mốc N
-          const avg = matches.reduce((s, x) => s + x.avgUs, 0) / matches.length;
-          return Number(avg.toFixed(2));
-        })
-      }));
+      document.getElementById("kpiGrid").innerHTML = `
+        <div class="kpi">
+          <div class="k-label">B+Tree Tổng thời gian</div>
+          <div class="k-val" style="color:var(--btree)">${bTotal}</div>
+          <div class="k-sub">N=${Number(scale).toLocaleString()} · K=${b ? b.k_ops : "-"} ops</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">Linear Tổng thời gian</div>
+          <div class="k-val" style="color:var(--linear)">${lTotal}</div>
+          <div class="k-sub">N=${Number(scale).toLocaleString()} · K=${l ? l.k_ops : "-"} ops</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">B+Tree TB mỗi query</div>
+          <div class="k-val">${bAvg}</div>
+          <div class="k-sub">${b ? (b.avg_ns_per_op / 1000).toFixed(3) + " µs/op" : "-"}</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">Linear TB mỗi query</div>
+          <div class="k-val">${lAvg}</div>
+          <div class="k-sub">${l ? (l.avg_ns_per_op / 1000).toFixed(3) + " µs/op" : "-"}</div>
+        </div>
+      `;
+    }
 
-      const ctx = document.getElementById("benchChart").getContext("2d");
-      if (chartInstance) chartInstance.destroy();
+    function renderCharts() {
+      const metric = document.getElementById("metricSelect").value;
+      const labels = ["1e4 (10k)", "1e5 (100k)", "1e6 (1M)", "1e7 (10M)"];
 
-      chartInstance = new Chart(ctx, {
+      const bAvg = SCALES.map(s => getEntry("btree", s, metric)?.avg_ns_per_op ?? null);
+      const lAvg = SCALES.map(s => getEntry("linear", s, metric)?.avg_ns_per_op ?? null);
+      const bTot = SCALES.map(s => getEntry("btree", s, metric)?.total_ms ?? null);
+      const lTot = SCALES.map(s => getEntry("linear", s, metric)?.total_ms ?? null);
+
+      if (avgChart) avgChart.destroy();
+      avgChart = new Chart(document.getElementById("avgChart"), {
         type: "line",
         data: {
-          labels: nValues.map(n => `N = ${n.toLocaleString()}`),
-          datasets
+          labels,
+          datasets: [
+            { label: "B+Tree (ns/op)", data: bAvg, borderColor: "#38bdf8", backgroundColor: "rgba(56,189,248,0.2)", tension: 0.25 },
+            { label: "Linear (ns/op)", data: lAvg, borderColor: "#f472b6", backgroundColor: "rgba(244,114,182,0.2)", tension: 0.25 }
+          ]
         },
         options: {
           responsive: true,
-          plugins: {
-            legend: { labels: { color: "#f1f5f9" } }
-          },
           scales: {
-            x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } },
+            y: { type: "logarithmic", ticks: { color: "#94a3b8" }, grid: { color: "#334155" } },
+            x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } }
+          },
+          plugins: { legend: { labels: { color: "#f8fafc" } } }
+        }
+      });
+
+      const allTot = [...bTot, ...lTot].filter(v => typeof v === "number" && v > 0);
+      const maxTot = allTot.length ? Math.max(...allTot) : 10000;
+      // Nâng trần lên cao hẳn 1-2 nấc log so với cột cao nhất (ví dụ 124,630 -> 1,000,000)
+      const yMaxTot = Math.pow(10, Math.ceil(Math.log10(maxTot * 5)));
+
+      if (totalChart) totalChart.destroy();
+      totalChart = new Chart(document.getElementById("totalChart"), {
+        type: "bar",
+        data: {
+          labels,
+          datasets: [
+            { label: "B+Tree Tổng (ms)", data: bTot, backgroundColor: "rgba(56,189,248,0.75)", borderColor: "#38bdf8", borderWidth: 1 },
+            { label: "Linear Tổng (ms)", data: lTot, backgroundColor: "rgba(244,114,182,0.75)", borderColor: "#f472b6", borderWidth: 1 }
+          ]
+        },
+        options: {
+          responsive: true,
+          scales: {
             y: {
-              type: scaleType,
-              ticks: { color: "#94a3b8" },
-              grid: { color: "#334155" },
-              title: { display: true, text: "Thời gian TB / op (µs)", color: "#94a3b8" }
+              type: "logarithmic",
+              min: 0.1,
+              max: yMaxTot,
+              ticks: {
+                color: "#94a3b8",
+                callback: (value) => Number(value).toLocaleString()
+              },
+              grid: { color: "#334155" }
+            },
+            x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } }
+          },
+          plugins: {
+            legend: { labels: { color: "#f8fafc" } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => `${ctx.dataset.label}: ${Number(ctx.parsed.y).toLocaleString()} ms`
+              }
             }
           }
         }
       });
     }
 
-    function renderAll() {
-      renderTable();
-      renderChart();
+    function renderTable() {
+      const tbody = document.querySelector("#fullTable tbody");
+      tbody.innerHTML = "";
+      for (const m of METRICS) {
+        for (const s of SCALES) {
+          const b = getEntry("btree", s, m);
+          const l = getEntry("linear", s, m);
+          const kOps = b?.k_ops ?? l?.k_ops ?? "-";
+          const bMs = b ? b.total_ms.toFixed(2) : "-";
+          const lMs = l ? l.total_ms.toFixed(2) : "-";
+          const bNs = b ? b.avg_ns_per_op.toFixed(1) : "-";
+          const lNs = l ? l.avg_ns_per_op.toFixed(1) : "-";
+          const bUs = b ? (b.avg_ns_per_op / 1000).toFixed(3) : "-";
+          const lUs = l ? (l.avg_ns_per_op / 1000).toFixed(3) : "-";
+
+          let sp = "-";
+          let cls = "";
+          if (b && l && b.avg_ns_per_op > 0) {
+            const r = l.avg_ns_per_op / b.avg_ns_per_op;
+            sp = `${r.toFixed(2)}x`;
+            cls = r >= 1 ? "good" : "warn";
+          }
+
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td><code>${m}</code></td>
+            <td>${Number(s).toLocaleString()}</td>
+            <td>${kOps}</td>
+            <td>${bMs}</td>
+            <td>${lMs}</td>
+            <td>${bNs}</td>
+            <td>${lNs}</td>
+            <td>${bUs}</td>
+            <td>${lUs}</td>
+            <td class="${cls}">${sp}</td>
+          `;
+          tbody.appendChild(tr);
+        }
+      }
     }
 
-    renderAll();
+    async function loadData() {
+      try {
+        const res = await fetch("btree_linear_results.json?t=" + Date.now());
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        dbData = await res.json();
+        usingFallback = false;
+      } catch (_) {}
+
+      document.getElementById("sourceStatus").textContent = usingFallback
+        ? "Đang hiển thị số liệu minh họa — chạy run_all_scales.py để ghi btree_linear_results.json"
+        : "Đã tải dữ liệu thật từ btree_linear_results.json";
+      document.getElementById("updatedAt").textContent = `Updated: ${dbData.updated_at || "-"}`;
+
+      renderKPIs();
+      renderCharts();
+      renderTable();
+    }
+
+    document.getElementById("metricSelect").addEventListener("change", () => { renderKPIs(); renderCharts(); });
+    document.getElementById("scaleFocusSelect").addEventListener("change", renderKPIs);
+    document.getElementById("reloadJsonBtn").addEventListener("click", loadData);
+    document.getElementById("jsonFile").addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          dbData = JSON.parse(String(reader.result));
+          usingFallback = false;
+          loadData();
+        } catch (err) {
+          alert("JSON lỗi: " + err.message);
+        }
+      };
+      reader.readAsText(f);
+    });
+
+    loadData();
   </script>
 </body>
 </html>
