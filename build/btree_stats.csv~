@@ -1,0 +1,9 @@
+mode,metric,n_rows,k_ops,total_ms,avg_ns_per_op
+btree,insert,10000,10000,2.684900,268.49
+btree,close_flush,10000,10000,6.586200,658.62
+btree,select_eq,10000,500,0.185800,371.60
+btree,select_gt,10000,500,3.356500,6713.00
+btree,select_lt,10000,500,3.071900,6143.80
+btree,select_range,10000,500,3.365500,6731.00
+btree,update_eq,10000,500,0.071300,142.60
+btree,delete_eq,10000,500,0.026300,52.60

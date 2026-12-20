@@ -1,0 +1,9 @@
+mode,metric,n_rows,k_ops,total_ms,avg_ns_per_op
+linear,insert,1,1,0.003500,3500.00
+linear,close_flush,1,1,1.612900,1612900.00
+linear,select_eq,1,100000,4.241500,42.41
+linear,select_gt,1,100000,3.981500,39.81
+linear,select_lt,1,100000,3.792900,37.93
+linear,select_range,1,100000,3.442600,34.43
+linear,update_eq,1,100000,4.669000,46.69
+linear,delete_eq,1,1,0.001100,1100.00

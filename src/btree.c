@@ -238,6 +238,7 @@ void internal_node_insert(Table *table, uint32_t parent_page_num, uint32_t child
             return;
         }
     }
+    *internal_node_num_cells(parent) = original_num_keys + 1;
     for(uint32_t i = original_num_keys; i > index; i--){
         void *destination = internal_node_cell(parent, i);
         void *source = internal_node_cell(parent, i-1);
@@ -245,7 +246,6 @@ void internal_node_insert(Table *table, uint32_t parent_page_num, uint32_t child
     }
     *internal_node_child(parent, index) = child_page_num;
     *internal_node_key(parent, index) = child_max_key;
-    *internal_node_num_cells(parent) += 1;
     *node_parent(child) = parent_page_num;
 }
 
@@ -341,7 +341,8 @@ void internal_node_split_and_insert(Table *table, uint32_t parent_page_num, uint
 
     void *new_child = pager_get_pages(table->pager, child_page_num);
     uint32_t new_child_max = get_node_max_key(table, new_child);
-
+    if(new_child_max > old_max) old_max = new_child_max;
+    
     uint32_t old_num_cells = *internal_node_num_cells(old_node);
     uint32_t old_right_page = *internal_node_right_child(old_node);
 

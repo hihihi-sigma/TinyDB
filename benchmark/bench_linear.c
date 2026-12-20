@@ -39,44 +39,107 @@ static WhereClause make_and_id_range(CompareOp lo_op, uint32_t lo_id,
     return root;
 }
 
-static void silence_stdout(void) {
-#ifdef _WIN32
-    FILE *f = freopen("NUL", "w", stdout);
-#else
-    FILE *f = freopen("/dev/null", "w", stdout);
-#endif
-    (void)f;
-}
-
-static int seed_db(Table *db, uint32_t n) {
+static void seed_db(Table *db, uint32_t n) {
     Row r;
     for (uint32_t i = 1; i <= n; i++) {
-        if (i <= 30 || i % 100 == 0) {
-            fprintf(stderr, "[seed] inserting i=%u\n", i);
-        }
         memset(&r, 0, sizeof(r));
         r.id = i;
         snprintf(r.username, sizeof(r.username), "user%u", i);
         snprintf(r.email, sizeof(r.email), "user%u@mail.com", i);
-        ExecuteResult res = table_insert(db, &r);
-        if (res != EXECUTE_SUCCESS) {
-            fprintf(stderr, "[ERR] table_insert failed at i=%u (res=%d)\n", i, (int)res);
-            fflush(stderr);
-            return -1;
+        table_insert(db, &r);
+
+        if (i % 100000 == 0 || i == n) {
+            printf("[seed] i=%u/%u\n", i, n);
+            fflush(stdout);
         }
     }
-    return 0;
+}
+
+static void linear_select_scan(Table *tiny_db, const WhereClause *sql) {
+    Cursor *cursor = table_start(tiny_db);
+    Row row;
+    while (true) {
+        void *node = pager_get_pages(tiny_db->pager, cursor->page_num);
+        uint32_t num_cells = *leaf_node_num_cells(node);
+        while (cursor->cell_num < num_cells) {
+            deserialize_row(leaf_node_value(node, cursor->cell_num), &row);
+            if (eval_where(sql, &row)) {
+                volatile uint32_t keep = row.id;
+                (void)keep;
+            }
+            cursor->cell_num += 1;
+        }
+        uint32_t next_page = *leaf_node_next_leaf(node);
+        if (next_page == 0) break;
+        cursor->page_num = next_page;
+        cursor->cell_num = 0;
+    }
+    free(cursor);
+}
+
+static void linear_update_scan(Table *tiny_db, const Row *input, const WhereClause *sql) {
+    Cursor *cursor = table_start(tiny_db);
+    Row row;
+    while (true) {
+        void *node = pager_get_pages(tiny_db->pager, cursor->page_num);
+        uint32_t num_cells = *leaf_node_num_cells(node);
+        while (cursor->cell_num < num_cells) {
+            void *val_ptr = leaf_node_value(node, cursor->cell_num);
+            deserialize_row(val_ptr, &row);
+            if (eval_where(sql, &row)) {
+                Row updated = *input;
+                updated.id = row.id;
+                serialize_row(&updated, val_ptr);
+            }
+            cursor->cell_num += 1;
+        }
+        uint32_t next_page = *leaf_node_next_leaf(node);
+        if (next_page == 0) break;
+        cursor->page_num = next_page;
+        cursor->cell_num = 0;
+    }
+    free(cursor);
+}
+
+static void linear_delete_scan(Table *tiny_db, const WhereClause *sql) {
+    Cursor *cursor = table_start(tiny_db);
+    Row row;
+    while (true) {
+        void *node = pager_get_pages(tiny_db->pager, cursor->page_num);
+        uint32_t num_cells = *leaf_node_num_cells(node);
+        uint32_t i = cursor->cell_num;
+        while (i < num_cells) {
+            deserialize_row(leaf_node_value(node, i), &row);
+            if (eval_where(sql, &row)) {
+                if (i + 1 < num_cells) {
+                    memmove(
+                        leaf_node_cell(node, i),
+                        leaf_node_cell(node, i + 1),
+                        (num_cells - i - 1) * LEAF_NODE_CELL_SIZE
+                    );
+                }
+                num_cells -= 1;
+                *leaf_node_num_cells(node) = num_cells;
+                memset(leaf_node_cell(node, num_cells), 0, LEAF_NODE_CELL_SIZE);
+            } else {
+                i += 1;
+            }
+        }
+        uint32_t next_page = *leaf_node_next_leaf(node);
+        if (next_page == 0) break;
+        cursor->page_num = next_page;
+        cursor->cell_num = 0;
+    }
+    free(cursor);
 }
 
 static void write_metric(FILE *fp, const char *metric, uint32_t n, uint32_t k, double t0, double t1) {
     double total_ms = (t1 - t0) / 1e6;
     double avg_ns = (k > 0) ? ((t1 - t0) / (double)k) : 0.0;
-    fprintf(fp, "btree,%s,%u,%u,%.6f,%.2f\n", metric, n, k, total_ms, avg_ns);
+    fprintf(fp, "linear,%s,%u,%u,%.6f,%.2f\n", metric, n, k, total_ms, avg_ns);
 }
 
 int main(int argc, char **argv) {
-    setvbuf(stderr, NULL, _IONBF, 0);
-
     if (argc < 4) {
         fprintf(stderr, "Usage: %s <n_rows> <k_queries> <out_csv_path>\n", argv[0]);
         return 1;
@@ -89,7 +152,7 @@ int main(int argc, char **argv) {
     if (k == 0) k = 1;
 
     char db_path[256];
-    snprintf(db_path, sizeof(db_path), "bench_btree_%u.db", n);
+    snprintf(db_path, sizeof(db_path), "build/bench_linear_%u.db", n);
 
     WhereClause w_eq = make_cond_id(OP_EQ, 1);
     uint32_t gt_target = (n > 20) ? (n - 20) : 1;
@@ -109,64 +172,46 @@ int main(int argc, char **argv) {
 
     FILE *fp = fopen(out_csv, "w");
     if (!fp) {
-        perror("[ERR] fopen out_csv");
+        fprintf(stderr, "Cannot open output CSV: %s\n", out_csv);
         return 1;
     }
     fprintf(fp, "mode,metric,n_rows,k_ops,total_ms,avg_ns_per_op\n");
 
-    silence_stdout();
-
     /* 1. INSERT */
-    fprintf(stderr, "[STEP] insert N=%u\n", n);
     remove(db_path);
     Table *db = db_open(db_path);
-    if (!db) {
-        fprintf(stderr, "[ERR] db_open failed on insert (%s)\n", db_path);
-        fclose(fp);
-        return 1;
-    }
     double t0 = now_ns();
-    if (seed_db(db, n) != 0) {
-        db_close(db);
-        fclose(fp);
-        return 1;
-    }
+    seed_db(db, n);
     double t1 = now_ns();
     write_metric(fp, "insert", n, n, t0, t1);
     db_close(db);
     remove(db_path);
 
     /* 2. SELECT */
-    fprintf(stderr, "[STEP] select N=%u K=%u\n", n, k);
     remove(db_path);
     db = db_open(db_path);
-    if (!db || seed_db(db, n) != 0) {
-        fprintf(stderr, "[ERR] setup failed before select\n");
-        if (db) db_close(db);
-        fclose(fp);
-        return 1;
-    }
+    seed_db(db, n);
 
     t0 = now_ns();
     for (uint32_t i = 0; i < k; i++) {
         w_eq.id = (i % n) + 1;
-        table_select_at(db, &w_eq);
+        linear_select_scan(db, &w_eq);
     }
     t1 = now_ns();
     write_metric(fp, "select_eq", n, k, t0, t1);
 
     t0 = now_ns();
-    for (uint32_t i = 0; i < k; i++) table_select_at(db, &w_gt);
+    for (uint32_t i = 0; i < k; i++) linear_select_scan(db, &w_gt);
     t1 = now_ns();
     write_metric(fp, "select_gt", n, k, t0, t1);
 
     t0 = now_ns();
-    for (uint32_t i = 0; i < k; i++) table_select_at(db, &w_lt);
+    for (uint32_t i = 0; i < k; i++) linear_select_scan(db, &w_lt);
     t1 = now_ns();
     write_metric(fp, "select_lt", n, k, t0, t1);
 
     t0 = now_ns();
-    for (uint32_t i = 0; i < k; i++) table_select_at(db, &w_rng);
+    for (uint32_t i = 0; i < k; i++) linear_select_scan(db, &w_rng);
     t1 = now_ns();
     write_metric(fp, "select_range", n, k, t0, t1);
 
@@ -174,21 +219,15 @@ int main(int argc, char **argv) {
     remove(db_path);
 
     /* 3. UPDATE */
-    fprintf(stderr, "[STEP] update N=%u K=%u\n", n, k);
     remove(db_path);
     db = db_open(db_path);
-    if (!db || seed_db(db, n) != 0) {
-        fprintf(stderr, "[ERR] setup failed before update\n");
-        if (db) db_close(db);
-        fclose(fp);
-        return 1;
-    }
+    seed_db(db, n);
     t0 = now_ns();
     for (uint32_t i = 0; i < k; i++) {
         uint32_t tid = (i % n) + 1;
         w_eq.id = tid;
         upd.id = tid;
-        table_update_at(db, &upd, &w_eq);
+        linear_update_scan(db, &upd, &w_eq);
     }
     t1 = now_ns();
     write_metric(fp, "update_eq", n, k, t0, t1);
@@ -196,21 +235,15 @@ int main(int argc, char **argv) {
     remove(db_path);
 
     /* 4. DELETE */
-    fprintf(stderr, "[STEP] delete N=%u\n", n);
     remove(db_path);
     db = db_open(db_path);
-    if (!db || seed_db(db, n) != 0) {
-        fprintf(stderr, "[ERR] setup failed before delete\n");
-        if (db) db_close(db);
-        fclose(fp);
-        return 1;
-    }
+    seed_db(db, n);
     uint32_t del_count = (k < n) ? k : n;
     t0 = now_ns();
     for (uint32_t i = 0; i < del_count; i++) {
         uint32_t tid = n - i;
         w_eq.id = tid;
-        table_delete_at(db, &w_eq);
+        linear_delete_scan(db, &w_eq);
     }
     t1 = now_ns();
     write_metric(fp, "delete_eq", n, del_count, t0, t1);
@@ -218,6 +251,5 @@ int main(int argc, char **argv) {
     remove(db_path);
 
     fclose(fp);
-    fprintf(stderr, "[DONE] N=%u\n", n);
     return 0;
 }
