@@ -19,6 +19,7 @@
 #include "btree.h"
 #include "row.h"
 #include "cursor.h"
+#define LOG_ERR(msg) fprintf(stderr, "[ERR] %s:%d (%s): %s\n", __FILE__, __LINE__, __func__, msg)
 
 typedef enum{
     EXECUTE_SUCCESS,
@@ -33,15 +34,15 @@ typedef struct Table{
     Pager *pager;
 }Table; // where to store the data of each row
 
-void table_init(Table *tiny_db);
+void table_init(Table *table);
 
-bool table_is_full(Table *tiny_db);
+bool table_is_full(Table *table);
 
-void printid(Table *tiny_db, size_t id);
+void printid(Table *table, size_t id);
 
-bool table_has_id(Table *tiny_db, size_t id);
+bool table_has_id(Table *table, size_t id);
 
-ExecuteResult clear(Table *tiny_db);
+ExecuteResult clear(Table *table);
 
 typedef struct {
     bool has_start;
@@ -55,17 +56,15 @@ bool is_exact_id_eq(const WhereClause *sql);
 
 bool is_id_range_cond(const WhereClause *sql);
 
-ExecuteResult table_insert(Table *tiny_db, const Row *input);
+ExecuteResult table_insert(Table *table, const Row *input);
 
-ExecuteResult table_update_at(Table *tiny_db, Row *input, const WhereClause *sql);
+ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql);
 
-ExecuteResult table_delete_at(Table *tiny_db, const WhereClause *sql);
+ExecuteResult table_delete_at(Table *table, const WhereClause *sql);
 
-ExecuteResult table_select_at(Table *tiny_db, const WhereClause *sql);
+ExecuteResult table_select_at(Table *table, const WhereClause *sql);
 
 Table *db_open(const char *filename);
-
-void *row_slot(Table *table, uint32_t row_num);
 
 void db_close(Table *table);
 

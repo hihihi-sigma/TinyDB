@@ -1,25 +1,26 @@
-#include<where.h>
-#include<stdio.h>
+#include <where.h>
+#include <stdio.h>
+
 bool com_int(uint32_t a, CompareOp op, uint32_t b){
     switch(op){
-        case OP_EQ: return a == b;
+        case OP_EQ:  return a == b;
         case OP_NEQ: return a != b;
-        case OP_LT: return a < b;
+        case OP_LT:  return a < b;
         case OP_LTE: return a <= b;
-        case OP_GT: return a > b;
+        case OP_GT:  return a > b;
         case OP_GTE: return a >= b;
     }
     return false;
 }
 
 bool com_str(const char *a, CompareOp op, const char *b){
-    int cmp = strcmp(a,b);
+    int cmp = strcmp(a, b);
     switch(op){
-        case OP_EQ: return cmp == 0;
+        case OP_EQ:  return cmp == 0;
         case OP_NEQ: return cmp != 0;
-        case OP_LT: return cmp == -1;
+        case OP_LT:  return cmp < 0;
         case OP_LTE: return cmp <= 0;
-        case OP_GT: return cmp == 1;
+        case OP_GT:  return cmp > 0;
         case OP_GTE: return cmp >= 0;
     }
     return false;
@@ -58,19 +59,25 @@ void free_where(WhereClause *where){
 bool push_token(TokenList *tl, const char *st, size_t len){
     if(tl == NULL) return false;
     if(len == 0) return true;
-    if(tl->count >= MAX_TOKENS) return false;
+    if(tl->count >= MAX_TOKENS){
+        LOG_ERR("Token limit exceeded in push_token");
+        return false;
+    }
     char *tok = malloc(len + 1);
-    if(tok == NULL) return 0;
+    if(tok == NULL){
+        LOG_ERR("Malloc token failed in push_token");
+        return false;
+    }
     memcpy(tok, st, len);
     tok[len] = '\0';
     tl->items[tl->count] = tok;
     tl->count++;
-    return 1;
+    return true;
 }
 
 void free_token(TokenList *tl){
     if(tl == NULL) return;
-    for(int i = 0;i<tl->count;i++){
+    for(int i = 0; i < tl->count; i++){
         free(tl->items[i]);
         tl->items[i] = NULL;
     }
@@ -89,7 +96,7 @@ bool tokenize_where(const char *src, TokenList *tl){
         if(src[i] == '(' || src[i] == ')'){
             if(!push_token(tl, src + i, 1)){
                 free_token(tl);
-                return 0;
+                return false;
             }
             i++;
             continue;
@@ -100,10 +107,10 @@ bool tokenize_where(const char *src, TokenList *tl){
         }
         if(!push_token(tl, src + start, i - start)){
             free_token(tl);
-            return 0;
+            return false;
         }
     }
-    return 1;
+    return true;
 }
 
 char *peek(const Parser *p){
@@ -112,7 +119,7 @@ char *peek(const Parser *p){
 }
 
 char *advance(Parser *p){
-    if(p == NULL) return false;
+    if(p == NULL) return NULL;
     char *tok = peek(p);
     if(tok != NULL) (p->pos)++;
     return tok;
@@ -121,6 +128,7 @@ char *advance(Parser *p){
 bool match(Parser *p, const char *kw){
     if(p == NULL || kw == NULL) return false;
     const char *tok = peek(p);
+    if(tok == NULL) return false;
     if(strcasecmp(tok, kw) == 0){
         p->pos++;
         return true;
@@ -139,6 +147,7 @@ WhereClause *parse_condition(Parser *p){
 
     WhereClause *leaf = calloc(1, sizeof(*leaf));
     if(!leaf){
+        LOG_ERR("Calloc WhereClause leaf failed in parse_condition");
         p->error = true;
         return NULL;
     }
@@ -173,7 +182,7 @@ WhereClause *parse_condition(Parser *p){
             p->error = true;
             return NULL;
         }
-        leaf->id = value;
+        leaf->id = (uint32_t)value;
     }
     else{
         size_t len = strlen(val);
@@ -190,19 +199,26 @@ WhereClause *parse_condition(Parser *p){
 WhereClause *parse_or(Parser *p){
     WhereClause *left = parse_and(p);
     if(!left || p->error){
-        free(left);
+        free_where(left);
         p->error = true;
         return NULL;
     }
     while(match(p, "OR")){
         WhereClause *right = parse_and(p);
         if(!right || p->error){
-            free(left);
-            free(right);
+            free_where(left);
+            free_where(right);
             p->error = true;
             return NULL;
         }
         WhereClause *node = calloc(1, sizeof(WhereClause));
+        if(!node){
+            LOG_ERR("Calloc WhereClause failed in parse_or");
+            free_where(left);
+            free_where(right);
+            p->error = true;
+            return NULL;
+        }
         node->left = left;
         node->right = right;
         node->type = TYPE_OR;
@@ -222,12 +238,13 @@ WhereClause *parse_primary(Parser *p){
         WhereClause *inner = parse_or(p);
         if(!inner || p->error){
             p->error = true;
-            free(inner);
+            free_where(inner);
             return NULL;
         }
         const char *close = advance(p);
-        if(strcmp(close, ")") != 0){
-            free(inner);
+        if(!close || strcmp(close, ")") != 0){
+            LOG_ERR("Missing closing parenthesis ')' in parse_primary");
+            free_where(inner);
             p->error = true;
             return NULL;
         }
@@ -239,7 +256,7 @@ WhereClause *parse_primary(Parser *p){
 WhereClause *parse_and(Parser *p){
     WhereClause *left = parse_primary(p);
     if(!left || p->error){
-        free(left);
+        free_where(left);
         p->error = true;
         return NULL;
     }
@@ -247,14 +264,15 @@ WhereClause *parse_and(Parser *p){
         WhereClause *right = parse_primary(p);
         if(!right || p->error){
             p->error = true;
-            free(left);
-            free(right);
+            free_where(left);
+            free_where(right);
             return NULL;
         }
         WhereClause *node = calloc(1, sizeof(WhereClause));
         if(!node){
-            free(left);
-            free(right);
+            LOG_ERR("Calloc WhereClause failed in parse_and");
+            free_where(left);
+            free_where(right);
             p->error = true;
             return NULL;
         }
@@ -272,7 +290,7 @@ WhereClause *parse_where(const char *sql){
     memset(&tl, 0, sizeof(TokenList));
     Parser p;
     p.error = false;
-    if(tokenize_where(sql, &tl) == 0){
+    if(!tokenize_where(sql, &tl)){
         free_token(&tl);
         return NULL;
     }
@@ -288,47 +306,3 @@ WhereClause *parse_where(const char *sql){
     free_token(&tl);
     return root;
 }
-
-// gcc -Wall -Wextra -DTEST_WHERE where.c -o w.exe
-// ./w.exe
-
-// void print_ast(WhereClause *where, int depth){
-//     printf("%d\n", depth);
-//     if(!where) return;
-//     for(int i = 0;i<depth;i++){
-//         printf("   ");
-//     }    
-//     if(where->type == TYPE_AND){
-//         printf("AND\n");
-//         print_ast(where->left, depth+1);
-//         print_ast(where->right, depth+1);
-//     }
-//     else if(where->type == TYPE_OR){
-//         printf("OR\n");
-//         print_ast(where->left, depth+1);
-//         print_ast(where->right, depth+1);
-//     }
-//     else if(where->type == TYPE_COND){
-//         if(where->col == WHERE_ID){
-//             printf("%d %u\n", where->op, where->id);
-//         }
-//         else{
-//             printf("%d %s\n", where->op, where->str);
-//         }
-//     }
-// }
-
-// int main(void) {
-//     const char *sql = "(email = khanhskibidi o or id > 10) AND username = alice or id = 1 AND email != bob";
-//     TokenList tl;
-//     tokenize_where(sql, &tl);
-//     for(int i = 0;i<tl.count;i++){
-//         printf("%s\n", tl.items[i]);
-//     }
-//     Parser p;
-//     p.tokens = &tl;
-//     p.error = false;
-//     p.pos = 0;
-//     WhereClause *root = parse_or(&p);
-//     print_ast(root, 0);
-// }

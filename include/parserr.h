@@ -5,6 +5,7 @@
 #include "row.h"
 #include<stdbool.h>
 #include<ctype.h>
+#define LOG_ERR(msg) fprintf(stderr, "[ERR] %s:%d (%s): %s\n", __FILE__, __LINE__, __func__, msg)
 
 typedef enum{
     MetaCommandResult_SUCCESS,

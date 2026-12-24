@@ -1,0 +1,711 @@
+{
+  "updated_at": "2026-12-20T17:23:00.894501+00:00",
+  "scales": [
+    "10000",
+    "100000",
+    "100000",
+    "10000000"
+  ],
+  "data": {
+    "10000": {
+      "btree": {
+        "insert": {
+          "n_rows": 10000,
+          "k_ops": 10000,
+          "total_ms": 2.61,
+          "avg_ns_per_op": 261.0,
+          "avg_us_per_op": 0.261,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 912,
+          "gets": 75703
+        },
+        "close_flush": {
+          "n_rows": 10000,
+          "k_ops": 10000,
+          "total_ms": 5.5708,
+          "avg_ns_per_op": 557.08,
+          "avg_us_per_op": 0.5571,
+          "reads": 0,
+          "writes": 913,
+          "seeks": 913,
+          "allocs": 0,
+          "gets": 0
+        },
+        "insert_total": {
+          "n_rows": 10000,
+          "k_ops": 10000,
+          "total_ms": 10.2801,
+          "avg_ns_per_op": 1028.01,
+          "avg_us_per_op": 1.028,
+          "reads": 0,
+          "writes": 913,
+          "seeks": 913,
+          "allocs": 912,
+          "gets": 75703
+        },
+        "cold_select_eq": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 0.4231,
+          "avg_ns_per_op": 846.2,
+          "avg_us_per_op": 0.8462,
+          "reads": 48,
+          "writes": 0,
+          "seeks": 48,
+          "allocs": 48,
+          "gets": 3500
+        },
+        "select_eq": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 0.198,
+          "avg_ns_per_op": 396.0,
+          "avg_us_per_op": 0.396,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 3500
+        },
+        "select_gt": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 2.9848,
+          "avg_ns_per_op": 5969.6,
+          "avg_us_per_op": 5.9696,
+          "reads": 3,
+          "writes": 0,
+          "seeks": 3,
+          "allocs": 3,
+          "gets": 4000
+        },
+        "select_lt": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 2.8532,
+          "avg_ns_per_op": 5706.4,
+          "avg_us_per_op": 5.7064,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 2500
+        },
+        "select_range": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 3.533,
+          "avg_ns_per_op": 7066.0,
+          "avg_us_per_op": 7.066,
+          "reads": 4,
+          "writes": 0,
+          "seeks": 4,
+          "allocs": 4,
+          "gets": 4500
+        },
+        "update_eq": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 0.0506,
+          "avg_ns_per_op": 101.2,
+          "avg_us_per_op": 0.1012,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 3500
+        },
+        "delete_eq": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 0.2362,
+          "avg_ns_per_op": 472.4,
+          "avg_us_per_op": 0.4724,
+          "reads": 44,
+          "writes": 0,
+          "seeks": 44,
+          "allocs": 44,
+          "gets": 3500
+        }
+      },
+      "linear": {
+        "insert": {
+          "n_rows": 10000,
+          "k_ops": 10000,
+          "total_ms": 2.5782,
+          "avg_ns_per_op": 257.82,
+          "avg_us_per_op": 0.2578
+        },
+        "select_eq": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 31.5098,
+          "avg_ns_per_op": 63019.6,
+          "avg_us_per_op": 63.0196
+        },
+        "select_gt": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 29.8989,
+          "avg_ns_per_op": 59797.8,
+          "avg_us_per_op": 59.7978
+        },
+        "select_lt": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 28.1185,
+          "avg_ns_per_op": 56237.0,
+          "avg_us_per_op": 56.237
+        },
+        "select_range": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 37.4174,
+          "avg_ns_per_op": 74834.8,
+          "avg_us_per_op": 74.8348
+        },
+        "update_eq": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 31.8824,
+          "avg_ns_per_op": 63764.8,
+          "avg_us_per_op": 63.7648
+        },
+        "delete_eq": {
+          "n_rows": 10000,
+          "k_ops": 500,
+          "total_ms": 27.988,
+          "avg_ns_per_op": 55976.0,
+          "avg_us_per_op": 55.976
+        }
+      }
+    },
+    "100000": {
+      "btree": {
+        "insert": {
+          "n_rows": 100000,
+          "k_ops": 100000,
+          "total_ms": 24.2985,
+          "avg_ns_per_op": 242.99,
+          "avg_us_per_op": 0.243,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 9126,
+          "gets": 861595
+        },
+        "close_flush": {
+          "n_rows": 100000,
+          "k_ops": 100000,
+          "total_ms": 42.1807,
+          "avg_ns_per_op": 421.81,
+          "avg_us_per_op": 0.4218,
+          "reads": 0,
+          "writes": 9127,
+          "seeks": 9127,
+          "allocs": 0,
+          "gets": 0
+        },
+        "insert_total": {
+          "n_rows": 100000,
+          "k_ops": 100000,
+          "total_ms": 68.6136,
+          "avg_ns_per_op": 686.14,
+          "avg_us_per_op": 0.6861,
+          "reads": 0,
+          "writes": 9127,
+          "seeks": 9127,
+          "allocs": 9126,
+          "gets": 861595
+        },
+        "cold_select_eq": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 0.3738,
+          "avg_ns_per_op": 747.6,
+          "avg_us_per_op": 0.7476,
+          "reads": 48,
+          "writes": 0,
+          "seeks": 48,
+          "allocs": 48,
+          "gets": 3500
+        },
+        "select_eq": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 0.211,
+          "avg_ns_per_op": 422.0,
+          "avg_us_per_op": 0.422,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 3500
+        },
+        "select_gt": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 3.0664,
+          "avg_ns_per_op": 6132.8,
+          "avg_us_per_op": 6.1328,
+          "reads": 3,
+          "writes": 0,
+          "seeks": 3,
+          "allocs": 3,
+          "gets": 4000
+        },
+        "select_lt": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 3.4509,
+          "avg_ns_per_op": 6901.8,
+          "avg_us_per_op": 6.9018,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 2500
+        },
+        "select_range": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 3.2021,
+          "avg_ns_per_op": 6404.2,
+          "avg_us_per_op": 6.4042,
+          "reads": 4,
+          "writes": 0,
+          "seeks": 4,
+          "allocs": 4,
+          "gets": 4500
+        },
+        "update_eq": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 0.0442,
+          "avg_ns_per_op": 88.4,
+          "avg_us_per_op": 0.0884,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 3500
+        },
+        "delete_eq": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 0.2547,
+          "avg_ns_per_op": 509.4,
+          "avg_us_per_op": 0.5094,
+          "reads": 44,
+          "writes": 0,
+          "seeks": 44,
+          "allocs": 44,
+          "gets": 3500
+        }
+      },
+      "linear": {
+        "insert": {
+          "n_rows": 100000,
+          "k_ops": 100000,
+          "total_ms": 24.1807,
+          "avg_ns_per_op": 241.81,
+          "avg_us_per_op": 0.2418
+        },
+        "select_eq": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 1011.6611,
+          "avg_ns_per_op": 2023322.2,
+          "avg_us_per_op": 2023.3222
+        },
+        "select_gt": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 938.6232,
+          "avg_ns_per_op": 1877246.4,
+          "avg_us_per_op": 1877.2464
+        },
+        "select_lt": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 1041.9706,
+          "avg_ns_per_op": 2083941.2,
+          "avg_us_per_op": 2083.9412
+        },
+        "select_range": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 1415.7517,
+          "avg_ns_per_op": 2831503.4,
+          "avg_us_per_op": 2831.5034
+        },
+        "update_eq": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 1353.3354,
+          "avg_ns_per_op": 2706670.8,
+          "avg_us_per_op": 2706.6708
+        },
+        "delete_eq": {
+          "n_rows": 100000,
+          "k_ops": 500,
+          "total_ms": 1245.4829,
+          "avg_ns_per_op": 2490965.8,
+          "avg_us_per_op": 2490.9658
+        }
+      }
+    },
+    "10000000": {
+      "btree": {
+        "insert": {
+          "n_rows": 10000000,
+          "k_ops": 10000000,
+          "total_ms": 2661.6422,
+          "avg_ns_per_op": 266.16,
+          "avg_us_per_op": 0.2662,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 912654,
+          "gets": 87347527
+        },
+        "close_flush": {
+          "n_rows": 10000000,
+          "k_ops": 10000000,
+          "total_ms": 4655.0955,
+          "avg_ns_per_op": 465.51,
+          "avg_us_per_op": 0.4655,
+          "reads": 0,
+          "writes": 912655,
+          "seeks": 912655,
+          "allocs": 0,
+          "gets": 0
+        },
+        "insert_total": {
+          "n_rows": 10000000,
+          "k_ops": 10000000,
+          "total_ms": 7321.0341,
+          "avg_ns_per_op": 732.1,
+          "avg_us_per_op": 0.7321,
+          "reads": 0,
+          "writes": 912655,
+          "seeks": 912655,
+          "allocs": 912654,
+          "gets": 87347527
+        },
+        "cold_select_eq": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 0.5248,
+          "avg_ns_per_op": 1049.6,
+          "avg_us_per_op": 1.0496,
+          "reads": 54,
+          "writes": 0,
+          "seeks": 54,
+          "allocs": 54,
+          "gets": 9500
+        },
+        "select_eq": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 0.225,
+          "avg_ns_per_op": 450.0,
+          "avg_us_per_op": 0.45,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 9500
+        },
+        "select_gt": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 4.4645,
+          "avg_ns_per_op": 8929.0,
+          "avg_us_per_op": 8.929,
+          "reads": 3,
+          "writes": 0,
+          "seeks": 3,
+          "allocs": 3,
+          "gets": 4000
+        },
+        "select_lt": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 3.6631,
+          "avg_ns_per_op": 7326.2,
+          "avg_us_per_op": 7.3262,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 5500
+        },
+        "select_range": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 3.6986,
+          "avg_ns_per_op": 7397.2,
+          "avg_us_per_op": 7.3972,
+          "reads": 4,
+          "writes": 0,
+          "seeks": 4,
+          "allocs": 4,
+          "gets": 7500
+        },
+        "update_eq": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 0.1627,
+          "avg_ns_per_op": 325.4,
+          "avg_us_per_op": 0.3254,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 9500
+        },
+        "delete_eq": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 0.2343,
+          "avg_ns_per_op": 468.6,
+          "avg_us_per_op": 0.4686,
+          "reads": 44,
+          "writes": 0,
+          "seeks": 44,
+          "allocs": 44,
+          "gets": 3500
+        }
+      },
+      "linear": {
+        "insert": {
+          "n_rows": 10000000,
+          "k_ops": 10000000,
+          "total_ms": 2641.6549,
+          "avg_ns_per_op": 264.17,
+          "avg_us_per_op": 0.2642
+        },
+        "select_eq": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 134103.0003,
+          "avg_ns_per_op": 268206000.6,
+          "avg_us_per_op": 268206.0006
+        },
+        "select_gt": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 139766.3318,
+          "avg_ns_per_op": 279532663.6,
+          "avg_us_per_op": 279532.6636
+        },
+        "select_lt": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 134874.8631,
+          "avg_ns_per_op": 269749726.2,
+          "avg_us_per_op": 269749.7262
+        },
+        "select_range": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 155416.594,
+          "avg_ns_per_op": 310833188.0,
+          "avg_us_per_op": 310833.188
+        },
+        "update_eq": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 147248.6976,
+          "avg_ns_per_op": 294497395.2,
+          "avg_us_per_op": 294497.3952
+        },
+        "delete_eq": {
+          "n_rows": 10000000,
+          "k_ops": 500,
+          "total_ms": 127018.5165,
+          "avg_ns_per_op": 254037033.0,
+          "avg_us_per_op": 254037.033
+        }
+      }
+    },
+    "1000000": {
+      "btree": {
+        "insert": {
+          "n_rows": 1000000,
+          "k_ops": 1000000,
+          "total_ms": 234.1535,
+          "avg_ns_per_op": 234.15,
+          "avg_us_per_op": 0.2341,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 91264,
+          "gets": 8720503
+        },
+        "close_flush": {
+          "n_rows": 1000000,
+          "k_ops": 1000000,
+          "total_ms": 771.8845,
+          "avg_ns_per_op": 771.88,
+          "avg_us_per_op": 0.7719,
+          "reads": 0,
+          "writes": 91265,
+          "seeks": 91265,
+          "allocs": 0,
+          "gets": 0
+        },
+        "insert_total": {
+          "n_rows": 1000000,
+          "k_ops": 1000000,
+          "total_ms": 1008.0753,
+          "avg_ns_per_op": 1008.08,
+          "avg_us_per_op": 1.0081,
+          "reads": 0,
+          "writes": 91265,
+          "seeks": 91265,
+          "allocs": 91264,
+          "gets": 8720503
+        },
+        "cold_select_eq": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 0.4981,
+          "avg_ns_per_op": 996.2,
+          "avg_us_per_op": 0.9962,
+          "reads": 48,
+          "writes": 0,
+          "seeks": 48,
+          "allocs": 48,
+          "gets": 3500
+        },
+        "select_eq": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 0.2007,
+          "avg_ns_per_op": 401.4,
+          "avg_us_per_op": 0.4014,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 3500
+        },
+        "select_gt": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 3.2669,
+          "avg_ns_per_op": 6533.8,
+          "avg_us_per_op": 6.5338,
+          "reads": 3,
+          "writes": 0,
+          "seeks": 3,
+          "allocs": 3,
+          "gets": 4000
+        },
+        "select_lt": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 3.2663,
+          "avg_ns_per_op": 6532.6,
+          "avg_us_per_op": 6.5326,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 2500
+        },
+        "select_range": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 3.3809,
+          "avg_ns_per_op": 6761.8,
+          "avg_us_per_op": 6.7618,
+          "reads": 4,
+          "writes": 0,
+          "seeks": 4,
+          "allocs": 4,
+          "gets": 4500
+        },
+        "update_eq": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 0.0473,
+          "avg_ns_per_op": 94.6,
+          "avg_us_per_op": 0.0946,
+          "reads": 0,
+          "writes": 0,
+          "seeks": 0,
+          "allocs": 0,
+          "gets": 3500
+        },
+        "delete_eq": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 0.26,
+          "avg_ns_per_op": 520.0,
+          "avg_us_per_op": 0.52,
+          "reads": 44,
+          "writes": 0,
+          "seeks": 44,
+          "allocs": 44,
+          "gets": 3500
+        }
+      },
+      "linear": {
+        "insert": {
+          "n_rows": 1000000,
+          "k_ops": 1000000,
+          "total_ms": 239.5195,
+          "avg_ns_per_op": 239.52,
+          "avg_us_per_op": 0.2395
+        },
+        "select_eq": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 10532.8276,
+          "avg_ns_per_op": 21065655.2,
+          "avg_us_per_op": 21065.6552
+        },
+        "select_gt": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 10228.1484,
+          "avg_ns_per_op": 20456296.8,
+          "avg_us_per_op": 20456.2968
+        },
+        "select_lt": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 10214.4001,
+          "avg_ns_per_op": 20428800.2,
+          "avg_us_per_op": 20428.8002
+        },
+        "select_range": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 10550.2577,
+          "avg_ns_per_op": 21100515.4,
+          "avg_us_per_op": 21100.5154
+        },
+        "update_eq": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 11366.2353,
+          "avg_ns_per_op": 22732470.6,
+          "avg_us_per_op": 22732.4706
+        },
+        "delete_eq": {
+          "n_rows": 1000000,
+          "k_ops": 500,
+          "total_ms": 13931.0196,
+          "avg_ns_per_op": 27862039.2,
+          "avg_us_per_op": 27862.0392
+        }
+      }
+    }
+  }
+}

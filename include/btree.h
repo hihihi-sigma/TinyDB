@@ -9,6 +9,8 @@ typedef struct Table Table;
 typedef struct Row Row;
 typedef struct Cursor Cursor;
 #include "pager.h"
+#define LOG_ERR(msg) fprintf(stderr, "[ERR] %s:%d (%s): %s\n", __FILE__, __LINE__, __func__, msg)
+#define INVALID_PAGE_NUM UINT32_MAX 
 
 typedef enum{
     NODE_INTERNAL,
@@ -81,6 +83,7 @@ uint32_t *internal_node_key(void *node, uint32_t cell_num);
 #define INTERNAL_NODE_SPACE_FOR_CELLS (PAGE_SIZE - INTERNAL_NODE_HEADER_SIZE)
 #define INTERNAL_NODE_MAX_CELLS       (INTERNAL_NODE_SPACE_FOR_CELLS / INTERNAL_NODE_CELL_SIZE)
 
+void internal_node_update_key_by_child(void *parent, uint32_t target_child_page, uint32_t new_key);
 uint32_t internal_node_find_child(void *node, uint32_t key);
 void initialize_internal_node(void *node);
 void internal_node_key_update(void *node, uint32_t old_key, uint32_t new_key);
