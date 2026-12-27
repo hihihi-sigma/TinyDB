@@ -195,6 +195,8 @@
       "select_gt", "select_lt", "select_range",
       "update_eq", "rand_update_eq", "delete_eq", "rand_delete_eq"
     ];
+    const LABELS_STORAGE_KEY = "tinydb_run_labels";
+    const DELETED_STORAGE_KEY = "tinydb_deleted_runs";
 
     let runs = [];
     let selectedA = "";
@@ -202,13 +204,43 @@
     let lastRaw = "";
     let avgChart = null, totalChart = null;
 
+    function getSavedLabels() {
+      try { return JSON.parse(localStorage.getItem(LABELS_STORAGE_KEY) || "{}"); }
+      catch (_) { return {}; }
+    }
+
+    function setSavedLabel(runId, label) {
+      try {
+        const saved = getSavedLabels();
+        if (label) saved[runId] = label;
+        else delete saved[runId];
+        localStorage.setItem(LABELS_STORAGE_KEY, JSON.stringify(saved));
+      } catch (_) {}
+    }
+
+    function getDeletedRuns() {
+      try { return new Set(JSON.parse(localStorage.getItem(DELETED_STORAGE_KEY) || "[]")); }
+      catch (_) { return new Set(); }
+    }
+
+    function addDeletedRun(runId) {
+      try {
+        const deleted = getDeletedRuns();
+        deleted.add(runId);
+        localStorage.setItem(DELETED_STORAGE_KEY, JSON.stringify([...deleted]));
+      } catch (_) {}
+    }
+
     function normalizePayload(payload) {
       if (!payload) return [];
-      if (Array.isArray(payload.runs)) return payload.runs;
-      if (payload.data) {
-        return [{ id: "run_1", label: "Run 1", created_at: payload.updated_at || "", data: payload.data }];
-      }
-      return [];
+      const saved = getSavedLabels();
+      const deleted = getDeletedRuns();
+      const list = Array.isArray(payload.runs)
+        ? payload.runs
+        : (payload.data ? [{ id: "run_1", label: "Run 1", created_at: payload.updated_at || "", data: payload.data }] : []);
+      return list
+        .filter(r => !deleted.has(r.id))
+        .map(r => saved[r.id] ? { ...r, label: saved[r.id] } : r);
     }
 
     function getRun(id) { return runs.find(r => r.id === id) || null; }
@@ -532,25 +564,34 @@
       if (!rA) return;
       const nextName = prompt("Nhập tên mới cho lần chạy này:", rA.label);
       if (!nextName || !nextName.trim() || nextName.trim() === rA.label) return;
+      const cleanName = nextName.trim();
+
+      setSavedLabel(selectedA, cleanName);
+
       try {
         const res = await fetch(`/api/runs/${encodeURIComponent(selectedA)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ label: nextName.trim() })
+          body: JSON.stringify({ label: cleanName })
         });
         if (res.ok) { await pollFiles(true); return; }
       } catch (_) {}
-      rA.label = nextName.trim();
+
+      rA.label = cleanName;
       renderAll();
     });
 
     document.getElementById("deleteRunBtn").addEventListener("click", async () => {
       if (!selectedA || !confirm(`Xóa hoàn toàn lần chạy "${selectedA}"?`)) return;
+      const targetId = selectedA;
+      setSavedLabel(targetId, null);
+      addDeletedRun(targetId);
+
       try {
-        const res = await fetch(`/api/runs/${encodeURIComponent(selectedA)}`, { method: "DELETE" });
+        const res = await fetch(`/api/runs/${encodeURIComponent(targetId)}`, { method: "DELETE" });
         if (res.ok) { await pollFiles(true); return; }
       } catch (_) {}
-      runs = runs.filter(r => r.id !== selectedA);
+      runs = runs.filter(r => r.id !== targetId);
       selectedA = runs.length ? runs[runs.length - 1].id : "";
       renderAll();
     });

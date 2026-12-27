@@ -36,25 +36,24 @@ Table *db_open(const char *filename){
         set_node_root(root_node, true);
         pager_unpin_page(pager, table->root_page_num, true);
     }
+    table->root_node = pager_fetch_page(pager, table->root_page_num);
+    if(table->root_node == NULL){
+        LOG_ERR("Pin root_node failed in db_open");
+        free(table);
+        pager_close(pager);
+        return NULL;
+    }
     return table;
 }
 
 void db_close(Table *table){
     if(table == NULL) return;
+    if(table->root_node != NULL){
+        pager_unpin_page(table->pager, table->root_page_num, false);
+        table->root_node = NULL;
+    }
     pager_close(table->pager);
     free(table);
-}
-
-void serialize_row(const Row *src, void *dest){
-    memcpy((char *)dest + ID_OFFSET, &(src->id), ID_SIZE);
-    memcpy((char *)dest + USERNAME_OFFSET, src->username, USERNAME_SIZE);
-    memcpy((char *)dest + EMAIL_OFFSET, src->email, EMAIL_SIZE);
-}
-
-void deserialize_row(void *src, Row *dest){
-    memcpy(&(dest->id), (char *)src + ID_OFFSET, ID_SIZE);
-    memcpy(dest->username, (char *)src + USERNAME_OFFSET, USERNAME_SIZE);
-    memcpy(dest->email, (char *)src + EMAIL_OFFSET, EMAIL_SIZE);
 }
 
 bool is_exact_id_eq(const WhereClause *sql) {
@@ -75,30 +74,30 @@ bool is_id_range_cond(const WhereClause *sql) {
 ExecuteResult table_insert(Table *table, const Row *input) {
     if (table == NULL || input == NULL) return EXECUTE_NULL;
 
-    Cursor *cursor = table_find(table, input->id);
-    if(cursor == NULL){
-        LOG_ERR("table_find returned NULL in table_insert");
+    Cursor cursor;
+    if (!table_find(table, input->id, &cursor)) {
+        LOG_ERR("table_find failed in table_insert");
         return EXECUTE_NULL;
     }
-    void *node = pager_fetch_page(table->pager, cursor->page_num);
-    if(node == NULL){
-        LOG_ERR("Fetch page failed in table_insert");
-        free(cursor);
-        return EXECUTE_NULL;
-    }
-    uint32_t num_cells = *leaf_node_num_cells(node);
 
-    if (cursor->cell_num < num_cells) {
-        uint32_t key_at_index = *leaf_node_key(node, cursor->cell_num);
+    void *node = cursor.node;
+    if (node == NULL) {
+        LOG_ERR("Cursor node is NULL in table_insert");
+        return EXECUTE_NULL;
+    }
+
+    uint32_t num_cells = *leaf_node_num_cells(node);
+    if (cursor.cell_num < num_cells) {
+        uint32_t key_at_index = *leaf_node_key(node, cursor.cell_num);
         if (key_at_index == input->id) {
-            pager_unpin_page(table->pager, cursor->page_num, false);
-            free(cursor);
+            pager_unpin_page(table->pager, cursor.page_num, false);
+            cursor.node = NULL;
             return EXECUTE_DUPLICATE_ID;
         }
     }
-    pager_unpin_page(table->pager, cursor->page_num, false);
-    leaf_node_insert(cursor, input->id, (Row *)input);
-    free(cursor);
+
+    // leaf_node_insert sẽ trực tiếp dùng cursor.node và tự unpin khi xong
+    leaf_node_insert(&cursor, input->id, (Row *)input);
     return EXECUTE_SUCCESS;
 }
 
@@ -109,114 +108,103 @@ ExecuteResult table_select_at(Table *table, const WhereClause *sql) {
 
     // 1. WHERE id = x
     if (is_id_cond && sql->op == OP_EQ) {
-        Cursor *cursor = table_find(table, sql->id);
-        if(cursor == NULL){
-            LOG_ERR("table_find returned NULL in table_select_at (OP_EQ)");
+        Cursor cursor;
+        if (!table_find(table, sql->id, &cursor)) {
+            LOG_ERR("table_find failed in table_select_at (OP_EQ)");
             return EXECUTE_NULL;
         }
-        void *node = pager_fetch_page(table->pager, cursor->page_num);
-        if(node == NULL){
-            LOG_ERR("Fetch page failed in table_select_at (OP_EQ)");
-            free(cursor);
-            return EXECUTE_NULL;
-        }
+        void *node = cursor.node;
         uint32_t num_cells = *leaf_node_num_cells(node);
 
         ExecuteResult res = EXECUTE_NOT_FOUND;
-        if (cursor->cell_num < num_cells &&
-            *leaf_node_key(node, cursor->cell_num) == sql->id) {
+        if (cursor.cell_num < num_cells &&
+            *leaf_node_key(node, cursor.cell_num) == sql->id) {
             Row row;
-            deserialize_row(leaf_node_value(node, cursor->cell_num), &row);
+            deserialize_leaf_value(sql->id, leaf_node_value(node, cursor.cell_num), &row);
             Print_Row(&row);
             res = EXECUTE_SUCCESS;
         }
-        pager_unpin_page(table->pager, cursor->page_num, false);
-        free(cursor);
+        pager_unpin_page(table->pager, cursor.page_num, false);
         return res;
     }
 
     // 2. WHERE id >= x hoặc id > x
     if (is_id_cond && (sql->op == OP_GTE || sql->op == OP_GT)) {
-        Cursor *cursor = table_find(table, sql->id);
-        if(cursor == NULL){
-            LOG_ERR("table_find returned NULL in table_select_at (OP_GTE/GT)");
+        Cursor cursor;
+        if (!table_find(table, sql->id, &cursor)) {
+            LOG_ERR("table_find failed in table_select_at (OP_GTE/GT)");
             return EXECUTE_NULL;
         }
         bool found = false;
         Row row;
+        void *node = cursor.node;
 
-        while (true) {
-            void *node = pager_fetch_page(table->pager, cursor->page_num);
-            if(node == NULL){
-                LOG_ERR("Fetch page failed in table_select_at (OP_GTE/GT)");
-                break;
-            }
+        while (node != NULL) {
             uint32_t num_cells = *leaf_node_num_cells(node);
 
-            while (cursor->cell_num < num_cells) {
-                deserialize_row(leaf_node_value(node, cursor->cell_num), &row);
-                if ((sql->op == OP_GTE && row.id >= sql->id) ||
-                    (sql->op == OP_GT  && row.id >  sql->id)) {
-                    Print_Row(&row);
-                    found = true;
-                }
-                cursor->cell_num += 1;
+            if (sql->op == OP_GT && cursor.cell_num < num_cells &&
+                *leaf_node_key(node, cursor.cell_num) == sql->id) {
+                cursor.cell_num += 1;
+            }
+
+            while (cursor.cell_num < num_cells) {
+                uint32_t cell_id = *leaf_node_key(node, cursor.cell_num);
+                deserialize_leaf_value(cell_id, leaf_node_value(node, cursor.cell_num), &row);
+                Print_Row(&row);
+                found = true;
+                cursor.cell_num += 1;
             }
 
             uint32_t next_page = *leaf_node_next_leaf(node);
-            pager_unpin_page(table->pager, cursor->page_num, false);
+            pager_unpin_page(table->pager, cursor.page_num, false);
             if (next_page == 0) break;
 
-            cursor->page_num = next_page;
-            cursor->cell_num = 0;
+            cursor.page_num = next_page;
+            cursor.cell_num = 0;
+            node = pager_fetch_page(table->pager, next_page);
         }
 
-        free(cursor);
         return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
     }
 
     // 3. WHERE id <= x hoặc id < x
     if (is_id_cond && (sql->op == OP_LTE || sql->op == OP_LT)) {
-        Cursor *cursor = table_start(table);
-        if(cursor == NULL){
-            LOG_ERR("table_start returned NULL in table_select_at (OP_LTE/LT)");
+        Cursor cursor;
+        if (!table_start(table, &cursor)) {
+            LOG_ERR("table_start failed in table_select_at (OP_LTE/LT)");
             return EXECUTE_NULL;
         }
         bool found = false;
         bool done = false;
         Row row;
+        void *node = cursor.node;
 
-        while (!done) {
-            void *node = pager_fetch_page(table->pager, cursor->page_num);
-            if(node == NULL){
-                LOG_ERR("Fetch page failed in table_select_at (OP_LTE/LT)");
-                break;
-            }
+        while (!done && node != NULL) {
             uint32_t num_cells = *leaf_node_num_cells(node);
 
-            while (cursor->cell_num < num_cells) {
-                deserialize_row(leaf_node_value(node, cursor->cell_num), &row);
-
-                if ((sql->op == OP_LT  && row.id >= sql->id) ||
-                    (sql->op == OP_LTE && row.id >  sql->id)) {
+            while (cursor.cell_num < num_cells) {
+                uint32_t cell_id = *leaf_node_key(node, cursor.cell_num);
+                if ((sql->op == OP_LT  && cell_id >= sql->id) ||
+                    (sql->op == OP_LTE && cell_id >  sql->id)) {
                     done = true;
                     break;
                 }
 
+                deserialize_leaf_value(cell_id, leaf_node_value(node, cursor.cell_num), &row);
                 Print_Row(&row);
                 found = true;
-                cursor->cell_num += 1;
+                cursor.cell_num += 1;
             }
 
             uint32_t next_page = *leaf_node_next_leaf(node);
-            pager_unpin_page(table->pager, cursor->page_num, false);
+            pager_unpin_page(table->pager, cursor.page_num, false);
             if (done || next_page == 0) break;
 
-            cursor->page_num = next_page;
-            cursor->cell_num = 0;
+            cursor.page_num = next_page;
+            cursor.cell_num = 0;
+            node = pager_fetch_page(table->pager, next_page);
         }
 
-        free(cursor);
         return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
     }
 
@@ -249,88 +237,81 @@ ExecuteResult table_select_at(Table *table, const WhereClause *sql) {
         if (has_lower && has_upper) {
             if (lower_id > upper_id) return EXECUTE_NOT_FOUND;
 
-            Cursor *cursor = table_find(table, lower_id);
-            if(cursor == NULL){
-                LOG_ERR("table_find returned NULL in table_select_at (RANGE)");
+            Cursor cursor;
+            if (!table_find(table, lower_id, &cursor)) {
+                LOG_ERR("table_find failed in table_select_at (RANGE)");
                 return EXECUTE_NULL;
             }
             bool found = false;
             bool done = false;
             Row row;
+            void *node = cursor.node;
 
-            while (!done) {
-                void *node = pager_fetch_page(table->pager, cursor->page_num);
-                if(node == NULL){
-                    LOG_ERR("Fetch page failed in table_select_at (RANGE)");
-                    break;
-                }
+            while (!done && node != NULL) {
                 uint32_t num_cells = *leaf_node_num_cells(node);
 
-                while (cursor->cell_num < num_cells) {
-                    deserialize_row(leaf_node_value(node, cursor->cell_num), &row);
-
-                    bool over = (upper_op == OP_LT) ? (row.id >= upper_id)
-                                                    : (row.id >  upper_id);
+                while (cursor.cell_num < num_cells) {
+                    uint32_t cell_id = *leaf_node_key(node, cursor.cell_num);
+                    bool over = (upper_op == OP_LT) ? (cell_id >= upper_id)
+                                                    : (cell_id >  upper_id);
                     if (over) {
                         done = true;
                         break;
                     }
 
+                    deserialize_leaf_value(cell_id, leaf_node_value(node, cursor.cell_num), &row);
                     if (eval_where(sql, &row)) {
                         Print_Row(&row);
                         found = true;
                     }
 
-                    cursor->cell_num += 1;
+                    cursor.cell_num += 1;
                 }
                 uint32_t next_page = *leaf_node_next_leaf(node);
-                pager_unpin_page(table->pager, cursor->page_num, false);
+                pager_unpin_page(table->pager, cursor.page_num, false);
                 if (done || next_page == 0) break;
 
-                cursor->page_num = next_page;
-                cursor->cell_num = 0;
+                cursor.page_num = next_page;
+                cursor.cell_num = 0;
+                node = pager_fetch_page(table->pager, next_page);
             }
 
-            free(cursor);
             return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
         }
     }
 
     // 5. Full scan
-    Cursor *cursor = table_start(table);
-    if(cursor == NULL){
-        LOG_ERR("table_start returned NULL in table_select_at (SCAN)");
+    Cursor cursor;
+    if (!table_start(table, &cursor)) {
+        LOG_ERR("table_start failed in table_select_at (SCAN)");
         return EXECUTE_NULL;
     }
     bool found = false;
     Row row;
+    void *node = cursor.node;
 
-    while (true) {
-        void *node = pager_fetch_page(table->pager, cursor->page_num);
-        if(node == NULL){
-            LOG_ERR("Fetch page failed in table_select_at (SCAN)");
-            break; 
-        }
+    while (node != NULL) {
         uint32_t num_cells = *leaf_node_num_cells(node);
 
-        while (cursor->cell_num < num_cells) {
-            deserialize_row(leaf_node_value(node, cursor->cell_num), &row);
+        while (cursor.cell_num < num_cells) {
+            uint32_t cell_id = *leaf_node_key(node, cursor.cell_num);
+            deserialize_leaf_value(cell_id, leaf_node_value(node, cursor.cell_num), &row);
             if (eval_where(sql, &row)) {
                 Print_Row(&row);
                 found = true;
             }
-            cursor->cell_num += 1;
+            cursor.cell_num += 1;
         }
 
         uint32_t next_page = *leaf_node_next_leaf(node);
-        pager_unpin_page(table->pager, cursor->page_num, false);
+        pager_unpin_page(table->pager, cursor.page_num, false);
         if (next_page == 0) break;
 
-        cursor->page_num = next_page;
-        cursor->cell_num = 0;
+        cursor.page_num = next_page;
+        cursor.cell_num = 0;
+        node = pager_fetch_page(table->pager, next_page);
     }
 
-    free(cursor);
     return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
 }
 
@@ -342,125 +323,105 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
 
     // 1. WHERE id = x
     if (is_id_cond && sql->op == OP_EQ) {
-        Cursor *cursor = table_find(table, sql->id);
-        if(cursor == NULL){
-            LOG_ERR("table_find returned NULL in table_update_at (OP_EQ)");
+        Cursor cursor;
+        if (!table_find(table, sql->id, &cursor)) {
+            LOG_ERR("table_find failed in table_update_at (OP_EQ)");
             return EXECUTE_NULL;
         }
-        void *node = pager_fetch_page(table->pager, cursor->page_num);
-        if(node == NULL){
-            LOG_ERR("Fetch page failed in table_update_at (OP_EQ)");
-            free(cursor);
-            return EXECUTE_NULL;
-        }
+        void *node = cursor.node;
         uint32_t num_cells = *leaf_node_num_cells(node);
 
         ExecuteResult res = EXECUTE_NOT_FOUND;
-        if (cursor->cell_num < num_cells &&
-            *leaf_node_key(node, cursor->cell_num) == sql->id) {
+        if (cursor.cell_num < num_cells &&
+            *leaf_node_key(node, cursor.cell_num) == sql->id) {
             is_modified = true;
             Row updated = *input;
-            updated.id = sql->id;
-            serialize_row(&updated, leaf_node_value(node, cursor->cell_num));
+            serialize_leaf_value(&updated, leaf_node_value(node, cursor.cell_num));
             res = EXECUTE_SUCCESS;
         }
-        pager_unpin_page(table->pager, cursor->page_num, is_modified);
-        free(cursor);
+        pager_unpin_page(table->pager, cursor.page_num, is_modified);
         return res;
     }
 
     // 2. WHERE id >= x hoặc id > x
     if (is_id_cond && (sql->op == OP_GTE || sql->op == OP_GT)) {
-        Cursor *cursor = table_find(table, sql->id);
-        if(cursor == NULL){
-            LOG_ERR("table_find returned NULL in table_update_at (OP_GTE/GT)");
+        Cursor cursor;
+        if (!table_find(table, sql->id, &cursor)) {
+            LOG_ERR("table_find failed in table_update_at (OP_GTE/GT)");
             return EXECUTE_NULL;
         }
         bool found = false;
-        Row row;
+        Row updated = *input;
+        void *node = cursor.node;
 
-        while (true) {
-            void *node = pager_fetch_page(table->pager, cursor->page_num);
-            if(node == NULL){
-                LOG_ERR("Fetch page failed in table_update_at (OP_GTE/GT)");
-                break;
-            }
+        while (node != NULL) {
             uint32_t num_cells = *leaf_node_num_cells(node);
             is_modified = false;
-            while (cursor->cell_num < num_cells) {
-                void *val_ptr = leaf_node_value(node, cursor->cell_num);
-                deserialize_row(val_ptr, &row);
 
-                if ((sql->op == OP_GTE && row.id >= sql->id) ||
-                    (sql->op == OP_GT  && row.id >  sql->id)) {
-                    is_modified = true;
-                    Row updated = *input;
-                    updated.id = row.id;
-                    serialize_row(&updated, val_ptr);
-                    found = true;
-                }
-                cursor->cell_num += 1;
+            if (sql->op == OP_GT && cursor.cell_num < num_cells &&
+                *leaf_node_key(node, cursor.cell_num) == sql->id) {
+                cursor.cell_num += 1;
+            }
+
+            while (cursor.cell_num < num_cells) {
+                serialize_leaf_value(&updated, leaf_node_value(node, cursor.cell_num));
+                is_modified = true;
+                found = true;
+                cursor.cell_num += 1;
             }
 
             uint32_t next_page = *leaf_node_next_leaf(node);
-            pager_unpin_page(table->pager, cursor->page_num, is_modified);
+            pager_unpin_page(table->pager, cursor.page_num, is_modified);
             if (next_page == 0) break;
 
-            cursor->page_num = next_page;
-            cursor->cell_num = 0;
+            cursor.page_num = next_page;
+            cursor.cell_num = 0;
+            node = pager_fetch_page(table->pager, next_page);
         }
 
-        free(cursor);
         return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
     }
 
     // 3. WHERE id <= x hoặc id < x
     if (is_id_cond && (sql->op == OP_LTE || sql->op == OP_LT)) {
-        Cursor *cursor = table_start(table);
-        if(cursor == NULL){
-            LOG_ERR("table_start returned NULL in table_update_at (OP_LTE/LT)");
+        Cursor cursor;
+        if (!table_start(table, &cursor)) {
+            LOG_ERR("table_start failed in table_update_at (OP_LTE/LT)");
             return EXECUTE_NULL;
         }
         bool found = false;
         bool done = false;
-        Row row;
+        Row updated = *input;
+        void *node = cursor.node;
 
-        while (!done) {
-            void *node = pager_fetch_page(table->pager, cursor->page_num);
-            if(node == NULL){
-                LOG_ERR("Fetch page failed in table_update_at (OP_LTE/LT)");
-                break;
-            }
+        while (!done && node != NULL) {
             uint32_t num_cells = *leaf_node_num_cells(node);
             is_modified = false;
 
-            while (cursor->cell_num < num_cells) {
-                void *val_ptr = leaf_node_value(node, cursor->cell_num);
-                deserialize_row(val_ptr, &row);
+            while (cursor.cell_num < num_cells) {
+                uint32_t cell_id = *leaf_node_key(node, cursor.cell_num);
 
-                if ((sql->op == OP_LT  && row.id >= sql->id) ||
-                    (sql->op == OP_LTE && row.id >  sql->id)) {
+                if ((sql->op == OP_LT  && cell_id >= sql->id) ||
+                    (sql->op == OP_LTE && cell_id >  sql->id)) {
                     done = true;
                     break;
                 }
+                serialize_leaf_value(&updated, leaf_node_value(node, cursor.cell_num));
                 is_modified = true;
-                Row updated = *input;
-                updated.id = row.id;
-                serialize_row(&updated, val_ptr);
                 found = true;
-                cursor->cell_num += 1;
+                cursor.cell_num += 1;
             }
 
             uint32_t next_page = *leaf_node_next_leaf(node);
-            pager_unpin_page(table->pager, cursor->page_num, is_modified);
+            pager_unpin_page(table->pager, cursor.page_num, is_modified);
 
             if(done || next_page == 0) break;
 
-            cursor->page_num = next_page;
-            cursor->cell_num = 0;
+            cursor.page_num = next_page;
+            cursor.cell_num = 0;
+            node = pager_fetch_page(table->pager, next_page);
         }
 
-        free(cursor);
         return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
     }
 
@@ -493,100 +454,89 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
         if (has_lower && has_upper) {
             if (lower_id > upper_id) return EXECUTE_NOT_FOUND;
 
-            Cursor *cursor = table_find(table, lower_id);
-            if(cursor == NULL){
-                LOG_ERR("table_find returned NULL in table_update_at (RANGE)");
+            Cursor cursor;
+            if (!table_find(table, lower_id, &cursor)) {
+                LOG_ERR("table_find failed in table_update_at (RANGE)");
                 return EXECUTE_NULL;
             }
             bool found = false;
             bool done = false;
             Row row;
+            Row updated = *input;
+            void *node = cursor.node;
 
-            while (!done) {
-                void *node = pager_fetch_page(table->pager, cursor->page_num);
-                if(node == NULL){
-                    LOG_ERR("Fetch page failed in table_update_at (RANGE)");
-                    break;
-                }
+            while (!done && node != NULL) {
                 uint32_t num_cells = *leaf_node_num_cells(node);
                 is_modified = false;
 
-                while (cursor->cell_num < num_cells) {
-                    void *val_ptr = leaf_node_value(node, cursor->cell_num);
-                    deserialize_row(val_ptr, &row);
-
-                    bool over = (upper_op == OP_LT) ? (row.id >= upper_id)
-                                                    : (row.id >  upper_id);
+                while (cursor.cell_num < num_cells) {
+                    uint32_t cell_id = *leaf_node_key(node, cursor.cell_num);
+                    bool over = (upper_op == OP_LT) ? (cell_id >= upper_id)
+                                                    : (cell_id >  upper_id);
                     if (over) {
                         done = true;
                         break;
                     }
 
+                    row.id = cell_id;
                     if (eval_where(sql, &row)) {
-                        Row updated = *input;
-                        updated.id = row.id;
                         is_modified = true;
-                        serialize_row(&updated, val_ptr);
+                        serialize_leaf_value(&updated, leaf_node_value(node, cursor.cell_num));
                         found = true;
                     }
 
-                    cursor->cell_num += 1;
+                    cursor.cell_num += 1;
                 }
                 uint32_t next_page = *leaf_node_next_leaf(node);
-                pager_unpin_page(table->pager, cursor->page_num, is_modified);
+                pager_unpin_page(table->pager, cursor.page_num, is_modified);
 
                 if (done || next_page == 0) break;
 
-                cursor->page_num = next_page;
-                cursor->cell_num = 0;
+                cursor.page_num = next_page;
+                cursor.cell_num = 0;
+                node = pager_fetch_page(table->pager, next_page);
             }
 
-            free(cursor);
             return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
         }
     }
 
     // 5. Full scan
-    Cursor *cursor = table_start(table);
-    if(cursor == NULL){
-        LOG_ERR("table_start returned NULL in table_update_at (SCAN)");
+    Cursor cursor;
+    if (!table_start(table, &cursor)) {
+        LOG_ERR("table_start failed in table_update_at (SCAN)");
         return EXECUTE_NULL;
     }
     bool found = false;
     Row row;
+    void *node = cursor.node;
 
-    while (true) {
-        void *node = pager_fetch_page(table->pager, cursor->page_num);
-        if(node == NULL){
-            LOG_ERR("Fetch page failed in table_update_at (SCAN)");
-            break;
-        }
+    while (node != NULL) {
         uint32_t num_cells = *leaf_node_num_cells(node);
         is_modified = false;
 
-        while (cursor->cell_num < num_cells) {
-            void *val_ptr = leaf_node_value(node, cursor->cell_num);
-            deserialize_row(val_ptr, &row);
+        while (cursor.cell_num < num_cells) {
+            void *val_ptr = leaf_node_value(node, cursor.cell_num);
+            uint32_t cell_id = *leaf_node_key(node, cursor.cell_num);
+            deserialize_leaf_value(cell_id, val_ptr, &row);
 
             if (eval_where(sql, &row)) {
-                Row updated = *input;
-                updated.id = row.id;
                 is_modified = true;
-                serialize_row(&updated, val_ptr);
+                serialize_leaf_value(input, val_ptr);
                 found = true;
             }
-            cursor->cell_num += 1;
+            cursor.cell_num += 1;
         }
 
         uint32_t next_page = *leaf_node_next_leaf(node);
-        pager_unpin_page(table->pager, cursor->page_num, is_modified);
+        pager_unpin_page(table->pager, cursor.page_num, is_modified);
         if (next_page == 0) break;
 
-        cursor->page_num = next_page;
-        cursor->cell_num = 0;
+        cursor.page_num = next_page;
+        cursor.cell_num = 0;
+        node = pager_fetch_page(table->pager, next_page);
     }
 
-    free(cursor);
     return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
 }
 
@@ -598,146 +548,125 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
 
     // 1. WHERE id = x
     if (is_id_cond && sql->op == OP_EQ) {
-        Cursor *cursor = table_find(table, sql->id);
-        if(cursor == NULL){
-            LOG_ERR("table_find returned NULL in table_delete_at (OP_EQ)");
+        Cursor cursor;
+        if (!table_find(table, sql->id, &cursor)) {
+            LOG_ERR("table_find failed in table_delete_at (OP_EQ)");
             return EXECUTE_NULL;
         }
-        void *node = pager_fetch_page(table->pager, cursor->page_num);
-        if(node == NULL){
-            LOG_ERR("Fetch page failed in table_delete_at (OP_EQ)");
-            free(cursor);
-            return EXECUTE_NULL;
-        }
+        void *node = cursor.node;
         uint32_t num_cells = *leaf_node_num_cells(node);
 
         ExecuteResult res = EXECUTE_NOT_FOUND;
-        if (cursor->cell_num < num_cells &&
-            *leaf_node_key(node, cursor->cell_num) == sql->id) {
-            uint32_t idx = cursor->cell_num;
+        if (cursor.cell_num < num_cells &&
+            *leaf_node_key(node, cursor.cell_num) == sql->id) {
+            uint32_t idx = cursor.cell_num;
             if (idx + 1 < num_cells) {
-                memmove(
-                    leaf_node_cell(node, idx),
-                    leaf_node_cell(node, idx + 1),
-                    (num_cells - idx - 1) * LEAF_NODE_CELL_SIZE
-                );
+                uint32_t tail = num_cells - idx - 1;
+                memmove(leaf_node_key(node, idx), leaf_node_key(node, idx + 1), tail * LEAF_NODE_KEY_SIZE);
+                memmove(leaf_node_value(node, idx), leaf_node_value(node, idx + 1), tail * LEAF_NODE_VALUE_SIZE);
             }
             num_cells -= 1;
             *leaf_node_num_cells(node) = num_cells;
-            memset(leaf_node_cell(node, num_cells), 0, LEAF_NODE_CELL_SIZE);
+            *leaf_node_key(node, num_cells) = 0;
+            memset(leaf_node_value(node, num_cells), 0, LEAF_NODE_VALUE_SIZE);
             is_modified = true;
             res = EXECUTE_SUCCESS;
         }
-        pager_unpin_page(table->pager, cursor->page_num, is_modified);
-        free(cursor);
+        pager_unpin_page(table->pager, cursor.page_num, is_modified);
         return res;
     }
 
     // 2. WHERE id >= x hoặc id > x
     if (is_id_cond && (sql->op == OP_GTE || sql->op == OP_GT)) {
-        Cursor *cursor = table_find(table, sql->id);
-        if(cursor == NULL){
-            LOG_ERR("table_find returned NULL in table_delete_at (OP_GTE/GT)");
+        Cursor cursor;
+        if (!table_find(table, sql->id, &cursor)) {
+            LOG_ERR("table_find failed in table_delete_at (OP_GTE/GT)");
             return EXECUTE_NULL;
         }
         bool found = false;
-        Row row;
+        void *node = cursor.node;
 
-        while (true) {
-            void *node = pager_fetch_page(table->pager, cursor->page_num);
-            if(node == NULL){
-                LOG_ERR("Fetch page failed in table_delete_at (OP_GTE/GT)");
-                break;
-            }
+        while (node != NULL) {
             is_modified = false;
             uint32_t num_cells = *leaf_node_num_cells(node);
+            uint32_t start_idx = cursor.cell_num;
 
-            uint32_t i = cursor->cell_num;
-            while (i < num_cells) {
-                deserialize_row(leaf_node_value(node, i), &row);
-                if ((sql->op == OP_GTE && row.id >= sql->id) ||
-                    (sql->op == OP_GT  && row.id >  sql->id)) {
-                    if (i + 1 < num_cells) {
-                        memmove(
-                            leaf_node_cell(node, i),
-                            leaf_node_cell(node, i + 1),
-                            (num_cells - i - 1) * LEAF_NODE_CELL_SIZE
-                        );
-                    }
-                    num_cells -= 1;
-                    *leaf_node_num_cells(node) = num_cells;
-                    memset(leaf_node_cell(node, num_cells), 0, LEAF_NODE_CELL_SIZE);
-                    is_modified = true;
-                    found = true;
-                } else {
-                    i += 1;
-                }
+            if (sql->op == OP_GT && start_idx < num_cells &&
+                *leaf_node_key(node, start_idx) == sql->id) {
+                start_idx += 1;
+            }
+
+            if (start_idx < num_cells) {
+                uint32_t del_count = num_cells - start_idx;
+                memset(leaf_node_key(node, start_idx), 0, del_count * LEAF_NODE_KEY_SIZE);
+                memset(leaf_node_value(node, start_idx), 0, del_count * LEAF_NODE_VALUE_SIZE);
+                *leaf_node_num_cells(node) = start_idx;
+                is_modified = true;
+                found = true;
             }
 
             uint32_t next_page = *leaf_node_next_leaf(node);
-            pager_unpin_page(table->pager, cursor->page_num, is_modified);
+            pager_unpin_page(table->pager, cursor.page_num, is_modified);
             if (next_page == 0) break;
 
-            cursor->page_num = next_page;
-            cursor->cell_num = 0;
+            cursor.page_num = next_page;
+            cursor.cell_num = 0;
+            node = pager_fetch_page(table->pager, next_page);
         }
 
-        free(cursor);
         return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
     }
 
     // 3. WHERE id <= x hoặc id < x
     if (is_id_cond && (sql->op == OP_LTE || sql->op == OP_LT)) {
-        Cursor *cursor = table_start(table);
-        if(cursor == NULL){
-            LOG_ERR("table_start returned NULL in table_delete_at (OP_LTE/LT)");
+        Cursor cursor;
+        if (!table_start(table, &cursor)) {
+            LOG_ERR("table_start failed in table_delete_at (OP_LTE/LT)");
             return EXECUTE_NULL;
         }
         bool found = false;
         bool done = false;
-        Row row;
+        void *node = cursor.node;
 
-        while (!done) {
-            void *node = pager_fetch_page(table->pager, cursor->page_num);
-            if(node == NULL){
-                LOG_ERR("Fetch page failed in table_delete_at (OP_LTE/LT)");
-                break;
-            }
+        while (!done && node != NULL) {
             is_modified = false;
             uint32_t num_cells = *leaf_node_num_cells(node);
+            uint32_t del_end = cursor.cell_num;
 
-            uint32_t i = cursor->cell_num;
-            while (i < num_cells) {
-                deserialize_row(leaf_node_value(node, i), &row);
-
-                if ((sql->op == OP_LT  && row.id >= sql->id) ||
-                    (sql->op == OP_LTE && row.id >  sql->id)) {
+            while (del_end < num_cells) {
+                uint32_t cell_id = *leaf_node_key(node, del_end);
+                if ((sql->op == OP_LT  && cell_id >= sql->id) ||
+                    (sql->op == OP_LTE && cell_id >  sql->id)) {
                     done = true;
                     break;
                 }
+                del_end += 1;
+            }
 
-                if (i + 1 < num_cells) {
-                    memmove(
-                        leaf_node_cell(node, i),
-                        leaf_node_cell(node, i + 1),
-                        (num_cells - i - 1) * LEAF_NODE_CELL_SIZE
-                    );
+            uint32_t del_count = del_end - cursor.cell_num;
+            if (del_count > 0) {
+                uint32_t remain = num_cells - del_end;
+                if (remain > 0) {
+                    memmove(leaf_node_key(node, cursor.cell_num), leaf_node_key(node, del_end), remain * LEAF_NODE_KEY_SIZE);
+                    memmove(leaf_node_value(node, cursor.cell_num), leaf_node_value(node, del_end), remain * LEAF_NODE_VALUE_SIZE);
                 }
-                num_cells -= 1;
-                *leaf_node_num_cells(node) = num_cells;
-                memset(leaf_node_cell(node, num_cells), 0, LEAF_NODE_CELL_SIZE);
+                uint32_t new_num = num_cells - del_count;
+                memset(leaf_node_key(node, new_num), 0, del_count * LEAF_NODE_KEY_SIZE);
+                memset(leaf_node_value(node, new_num), 0, del_count * LEAF_NODE_VALUE_SIZE);
+                *leaf_node_num_cells(node) = new_num;
                 is_modified = true;
                 found = true;
             }
+
             uint32_t next_page = *leaf_node_next_leaf(node);
-            pager_unpin_page(table->pager, cursor->page_num, is_modified);
+            pager_unpin_page(table->pager, cursor.page_num, is_modified);
             if (done || next_page == 0) break;
 
-            cursor->page_num = next_page;
-            cursor->cell_num = 0;
+            cursor.page_num = next_page;
+            cursor.cell_num = 0;
+            node = pager_fetch_page(table->pager, next_page);
         }
 
-        free(cursor);
         return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
     }
 
@@ -770,113 +699,117 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
         if (has_lower && has_upper) {
             if (lower_id > upper_id) return EXECUTE_NOT_FOUND;
 
-            Cursor *cursor = table_find(table, lower_id);
-            if(cursor == NULL){
-                LOG_ERR("table_find returned NULL in table_delete_at (RANGE)");
+            Cursor cursor;
+            if (!table_find(table, lower_id, &cursor)) {
+                LOG_ERR("table_find failed in table_delete_at (RANGE)");
                 return EXECUTE_NULL;
             }
             bool found = false;
             bool done = false;
             Row row;
+            void *node = cursor.node;
 
-            while (!done) {
-                void *node = pager_fetch_page(table->pager, cursor->page_num);
-                if(node == NULL){
-                    LOG_ERR("Fetch page failed in table_delete_at (RANGE)");
-                    break;
-                }
+            while (!done && node != NULL) {
                 is_modified = false;
                 uint32_t num_cells = *leaf_node_num_cells(node);
+                uint32_t write_idx = cursor.cell_num;
+                uint32_t read_idx = cursor.cell_num;
 
-                uint32_t i = cursor->cell_num;
-                while (i < num_cells) {
-                    deserialize_row(leaf_node_value(node, i), &row);
-
-                    bool over = (upper_op == OP_LT) ? (row.id >= upper_id)
-                                                    : (row.id >  upper_id);
+                while (read_idx < num_cells) {
+                    uint32_t cell_id = *leaf_node_key(node, read_idx);
+                    bool over = (upper_op == OP_LT) ? (cell_id >= upper_id)
+                                                    : (cell_id >  upper_id);
                     if (over) {
                         done = true;
                         break;
                     }
 
+                    row.id = cell_id;
                     if (eval_where(sql, &row)) {
-                        if (i + 1 < num_cells) {
-                            memmove(
-                                leaf_node_cell(node, i),
-                                leaf_node_cell(node, i + 1),
-                                (num_cells - i - 1) * LEAF_NODE_CELL_SIZE
-                            );
-                        }
-                        num_cells -= 1;
-                        *leaf_node_num_cells(node) = num_cells;
-                        memset(leaf_node_cell(node, num_cells), 0, LEAF_NODE_CELL_SIZE);
                         found = true;
                         is_modified = true;
                     } else {
-                        i += 1;
+                        if (write_idx != read_idx) {
+                            *leaf_node_key(node, write_idx) = cell_id;
+                            memcpy(leaf_node_value(node, write_idx), leaf_node_value(node, read_idx), LEAF_NODE_VALUE_SIZE);
+                        }
+                        write_idx++;
                     }
+                    read_idx++;
                 }
+
+                if (is_modified) {
+                    uint32_t tail = num_cells - read_idx;
+                    if (tail > 0 && write_idx != read_idx) {
+                        memmove(leaf_node_key(node, write_idx), leaf_node_key(node, read_idx), tail * LEAF_NODE_KEY_SIZE);
+                        memmove(leaf_node_value(node, write_idx), leaf_node_value(node, read_idx), tail * LEAF_NODE_VALUE_SIZE);
+                    }
+                    uint32_t new_num = write_idx + tail;
+                    uint32_t cleared = num_cells - new_num;
+                    memset(leaf_node_key(node, new_num), 0, cleared * LEAF_NODE_KEY_SIZE);
+                    memset(leaf_node_value(node, new_num), 0, cleared * LEAF_NODE_VALUE_SIZE);
+                    *leaf_node_num_cells(node) = new_num;
+                }
+
                 uint32_t next_page = *leaf_node_next_leaf(node);
-                pager_unpin_page(table->pager, cursor->page_num, is_modified);
+                pager_unpin_page(table->pager, cursor.page_num, is_modified);
                 if (done || next_page == 0) break;
 
-                cursor->page_num = next_page;
-                cursor->cell_num = 0;
+                cursor.page_num = next_page;
+                cursor.cell_num = 0;
+                node = pager_fetch_page(table->pager, next_page);
             }
 
-            free(cursor);
             return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
         }
     }
 
     // 5. Full scan
-    Cursor *cursor = table_start(table);
-    if(cursor == NULL){
-        LOG_ERR("table_start returned NULL in table_delete_at (SCAN)");
+    Cursor cursor;
+    if (!table_start(table, &cursor)) {
+        LOG_ERR("table_start failed in table_delete_at (SCAN)");
         return EXECUTE_NULL;
     }
     bool found = false;
     Row row;
+    void *node = cursor.node;
 
-    while (true) {
-        void *node = pager_fetch_page(table->pager, cursor->page_num);
-        if(node == NULL){
-            LOG_ERR("Fetch page failed in table_delete_at (SCAN)");
-            break;
-        }
+    while (node != NULL) {
         uint32_t num_cells = *leaf_node_num_cells(node);
         is_modified = false;
-        uint32_t i = cursor->cell_num;
-        while (i < num_cells) {
-            deserialize_row(leaf_node_value(node, i), &row);
+        uint32_t write_idx = cursor.cell_num;
 
+        for (uint32_t read_idx = cursor.cell_num; read_idx < num_cells; read_idx++) {
+            uint32_t cell_id = *leaf_node_key(node, read_idx);
+            deserialize_leaf_value(cell_id, leaf_node_value(node, read_idx), &row);
             if (eval_where(sql, &row)) {
-                if (i + 1 < num_cells) {
-                    memmove(
-                        leaf_node_cell(node, i),
-                        leaf_node_cell(node, i + 1),
-                        (num_cells - i - 1) * LEAF_NODE_CELL_SIZE
-                    );
-                }
-                num_cells -= 1;
-                *leaf_node_num_cells(node) = num_cells;
-                memset(leaf_node_cell(node, num_cells), 0, LEAF_NODE_CELL_SIZE);
                 found = true;
                 is_modified = true;
             } else {
-                i += 1;
+                if (write_idx != read_idx) {
+                    *leaf_node_key(node, write_idx) = cell_id;
+                    memcpy(leaf_node_value(node, write_idx), leaf_node_value(node, read_idx), LEAF_NODE_VALUE_SIZE);
+                }
+                write_idx++;
             }
         }
-        
+
+        if (is_modified) {
+            uint32_t cleared = num_cells - write_idx;
+            memset(leaf_node_key(node, write_idx), 0, cleared * LEAF_NODE_KEY_SIZE);
+            memset(leaf_node_value(node, write_idx), 0, cleared * LEAF_NODE_VALUE_SIZE);
+            *leaf_node_num_cells(node) = write_idx;
+        }
+
         uint32_t next_page = *leaf_node_next_leaf(node);
-        pager_unpin_page(table->pager, cursor->page_num, is_modified);
+        pager_unpin_page(table->pager, cursor.page_num, is_modified);
         if (next_page == 0) break;
 
-        cursor->page_num = next_page;
-        cursor->cell_num = 0;
+        cursor.page_num = next_page;
+        cursor.cell_num = 0;
+        node = pager_fetch_page(table->pager, next_page);
     }
 
-    free(cursor);
     return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
 }
 
@@ -887,10 +820,12 @@ ExecuteResult clear(Table *table) {
     void *root_node = pager_new_page(pager, &table->root_page_num);
     if(root_node == NULL){
         LOG_ERR("Allocate root_node failed in clear");
+        table->root_node = NULL;
         return EXECUTE_NULL;
     }
     initialize_leaf_node(root_node);
     set_node_root(root_node, true);
     pager_unpin_page(pager, table->root_page_num, true);
+    table->root_node = pager_fetch_page(pager, table->root_page_num);
     return EXECUTE_SUCCESS;
 }

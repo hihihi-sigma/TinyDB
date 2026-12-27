@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
+# python benchmark/run_bench.py --mode btree --label ""
+
 BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.abspath(os.path.join(BENCH_DIR, ".."))
 INC_DIR = os.path.join(ROOT_DIR, "include")
@@ -136,19 +138,30 @@ def serve_dashboard(json_path: str, port: int) -> None:
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=BENCH_DIR, **kwargs)
 
-        def do_DELETE(self):
+        def do_PATCH(self):
             if self.path.startswith("/api/runs/"):
                 run_id = unquote(self.path[len("/api/runs/"):].split("?")[0])
+                length = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                new_label = str(body.get("label", "")).strip()
+                if not new_label:
+                    self.send_response(400)
+                    self.end_headers()
+                    return
                 payload = load_or_migrate_json(json_path, SCALES)
-                before = len(payload["runs"])
-                payload["runs"] = [r for r in payload["runs"] if r.get("id") != run_id]
-                if len(payload["runs"]) < before:
+                updated = False
+                for r in payload["runs"]:
+                    if r.get("id") == run_id:
+                        r["label"] = new_label
+                        updated = True
+                        break
+                if updated:
                     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
                     write_json_atomic(json_path, payload)
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
-                    self.wfile.write(json.dumps({"ok": True, "deleted": run_id}).encode())
+                    self.wfile.write(json.dumps({"ok": True, "id": run_id, "label": new_label}).encode())
                     return
                 self.send_response(404)
                 self.end_headers()

@@ -32,6 +32,7 @@ typedef enum{
 typedef struct Table{
     uint32_t root_page_num;
     Pager *pager;
+    void *root_node;
 }Table; // where to store the data of each row
 
 void table_init(Table *table);
@@ -67,10 +68,6 @@ ExecuteResult table_select_at(Table *table, const WhereClause *sql);
 Table *db_open(const char *filename);
 
 void db_close(Table *table);
-
-void serialize_row(const Row *src, void *dest);
-
-void deserialize_row(void *src, Row *dest);
 
 #endif
 

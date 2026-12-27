@@ -17,9 +17,10 @@ uint64_t g_stat_cache_hits = 0, g_stat_evictions = 0;
 #define STAT_INC(x) ((void)0)
 #endif
 
-#define COALESCE_MAX_PAGES 64  // 256 KB staging buffer cho write coalescing
+#define COALESCE_MAX_PAGES 16  // 256 KB staging buffer cho write coalescing
+#define MAX_REF_SCORE      3   // Clock-Sweep / Second-Chance nhiều mức bảo vệ internal nodes
 
-static int64_t pager_seek(int fd, int64_t offset, int origin) {
+static inline int64_t pager_seek(int fd, int64_t offset, int origin) {
     STAT_INC(g_stat_seeks);
 #ifdef _WIN32
     return _lseeki64(fd, offset, origin);
@@ -37,7 +38,7 @@ static inline uint32_t hash_page_id(uint32_t page_id, uint32_t mask) {
 static uint32_t next_pow2(uint32_t v) {
     if (v <= 2) return 2;
     v--;
-    v |= v >> 1;    
+    v |= v >> 1;
     v |= v >> 2;
     v |= v >> 4;
     v |= v >> 8;
@@ -45,50 +46,53 @@ static uint32_t next_pow2(uint32_t v) {
     return v + 1;
 }
 
-/* --- Hash Table Operations (Linear Probing + Backward-Shift Deletion) --- */
+/* --- Fast-path Hash Lookup (Inlined cho đường nóng fetch / unpin) --- */
 
-static uint32_t hash_lookup(const Pager *pager, uint32_t page_id) {
-    uint32_t mask = pager->hash_mask;
+static inline uint32_t hash_lookup_fast(const Pager * restrict pager, uint32_t page_id) {
+    const uint32_t mask = pager->hash_mask;
+    const HashEntry * restrict ht = pager->hash_table;
     uint32_t slot = hash_page_id(page_id, mask);
-    while(true){
-        uint32_t k = pager->hash_table[slot].page_id;
-        if(k == page_id) return pager->hash_table[slot].frame_id;
-        if(k == INVALID_PAGE_ID) return INVALID_FRAME_ID;
+    for (;;) {
+        uint32_t k = ht[slot].page_id;
+        if (__builtin_expect(k == page_id, 1)) return ht[slot].frame_id;
+        if (k == INVALID_PAGE_ID) return INVALID_FRAME_ID;
         slot = (slot + 1) & mask;
     }
 }
 
-static void hash_insert(Pager *pager, uint32_t page_id, uint32_t frame_id) {
+static void hash_insert(Pager * restrict pager, uint32_t page_id, uint32_t frame_id) {
     uint32_t mask = pager->hash_mask;
+    HashEntry * restrict ht = pager->hash_table;
     uint32_t slot = hash_page_id(page_id, mask);
-    while(pager->hash_table[slot].page_id != INVALID_PAGE_ID){
-        if(pager->hash_table[slot].page_id == page_id){
-            pager->hash_table[slot].frame_id = frame_id;
+    while (ht[slot].page_id != INVALID_PAGE_ID) {
+        if (ht[slot].page_id == page_id) {
+            ht[slot].frame_id = frame_id;
             return;
         }
         slot = (slot + 1) & mask;
     }
-    pager->hash_table[slot].page_id = page_id;
-    pager->hash_table[slot].frame_id = frame_id;
+    ht[slot].page_id = page_id;
+    ht[slot].frame_id = frame_id;
 }
 
-static void hash_remove(Pager *pager, uint32_t page_id) {
+static void hash_remove(Pager * restrict pager, uint32_t page_id) {
     uint32_t mask = pager->hash_mask;
+    HashEntry * restrict ht = pager->hash_table;
     uint32_t slot = hash_page_id(page_id, mask);
-    while(pager->hash_table[slot].page_id != INVALID_PAGE_ID){
-        if(pager->hash_table[slot].page_id == page_id){
+    while (ht[slot].page_id != INVALID_PAGE_ID) {
+        if (ht[slot].page_id == page_id) {
             uint32_t curr = slot;
             uint32_t nxt = (curr + 1) & mask;
-            while(pager->hash_table[nxt].page_id != INVALID_PAGE_ID){
-                uint32_t home = hash_page_id(pager->hash_table[nxt].page_id, mask);
-                if(((nxt - home) & mask) >= ((nxt - curr) & mask)){
-                    pager->hash_table[curr] = pager->hash_table[nxt];
+            while (ht[nxt].page_id != INVALID_PAGE_ID) {
+                uint32_t home = hash_page_id(ht[nxt].page_id, mask);
+                if (((nxt - home) & mask) >= ((nxt - curr) & mask)) {
+                    ht[curr] = ht[nxt];
                     curr = nxt;
                 }
                 nxt = (nxt + 1) & mask;
             }
-            pager->hash_table[curr].page_id = INVALID_PAGE_ID;
-            pager->hash_table[curr].frame_id = INVALID_FRAME_ID;
+            ht[curr].page_id = INVALID_PAGE_ID;
+            ht[curr].frame_id = INVALID_FRAME_ID;
             return;
         }
         slot = (slot + 1) & mask;
@@ -99,21 +103,21 @@ static void hash_remove(Pager *pager, uint32_t page_id) {
 
 static void write_single_frame(Pager *pager, BufferFrame *frame) {
     int64_t offset = (int64_t)frame->page_id * (int64_t)PAGE_SIZE;
-    if(pager_seek(pager->file_descriptor, offset, SEEK_SET) < 0){
+    if (pager_seek(pager->file_descriptor, offset, SEEK_SET) < 0) {
         LOG_ERR("Error seeking before flush in write_single_frame");
         return;
     }
     ssize_t written = write(pager->file_descriptor, frame->data, PAGE_SIZE);
     STAT_INC(g_stat_writes);
-    if(written < 0){
+    if (written < 0) {
         LOG_ERR("Error writing page to file in write_single_frame");
         return;
     }
     uint64_t end_pos = (uint64_t)offset + (uint64_t)written;
-    if(end_pos > pager->file_length) pager->file_length = end_pos;
-    if(frame->is_dirty){
+    if (end_pos > pager->file_length) pager->file_length = end_pos;
+    if (frame->is_dirty) {
         frame->is_dirty = false;
-        if(pager->dirty_count > 0) pager->dirty_count--;
+        if (pager->dirty_count > 0) pager->dirty_count--;
     }
 }
 
@@ -129,13 +133,13 @@ static int cmp_dirty_by_page_id(const void *a, const void *b) {
 }
 
 static void pager_flush_dirty_batch(Pager *pager, bool only_unpinned) {
-    if(pager->dirty_count == 0) return;
+    if (pager->dirty_count == 0) return;
 
     DirtyItem *list = malloc(pager->dirty_count * sizeof(DirtyItem));
-    if(list == NULL){
-        for(uint32_t i = 0; i < pager->pool_capacity; i++){
+    if (list == NULL) {
+        for (uint32_t i = 0; i < pager->pool_capacity; i++) {
             BufferFrame *f = &pager->frames[i];
-            if(f->in_use && f->is_dirty && (!only_unpinned || f->pin_count == 0)){
+            if (f->in_use && f->is_dirty && (!only_unpinned || f->pin_count == 0)) {
                 write_single_frame(pager, f);
             }
         }
@@ -143,85 +147,97 @@ static void pager_flush_dirty_batch(Pager *pager, bool only_unpinned) {
     }
 
     uint32_t count = 0;
-    for(uint32_t i = 0; i < pager->pool_capacity; i++){
+    for (uint32_t i = 0; i < pager->pool_capacity; i++) {
         BufferFrame *f = &pager->frames[i];
-        if(f->in_use && f->is_dirty && (!only_unpinned || f->pin_count == 0)){
+        if (f->in_use && f->is_dirty && (!only_unpinned || f->pin_count == 0)) {
             list[count].page_id = f->page_id;
             list[count].frame_id = i;
             count++;
         }
     }
 
-    if(count == 0){
+    if (count == 0) {
         free(list);
         return;
     }
 
     qsort(list, count, sizeof(DirtyItem), cmp_dirty_by_page_id);
 
-    uint8_t *staging = malloc(COALESCE_MAX_PAGES * PAGE_SIZE);
+    uint8_t staging[COALESCE_MAX_PAGES * PAGE_SIZE];  // Stack 256KB -> bỏ malloc/free mỗi lần flush
     uint32_t idx = 0;
-    while(idx < count){
+    while (idx < count) {
         uint32_t run = 1;
-        while(staging != NULL && idx + run < count && run < COALESCE_MAX_PAGES
-              && list[idx + run].page_id == list[idx + run - 1].page_id + 1) run++;
-        if(run == 1 || staging == NULL) write_single_frame(pager, &pager->frames[list[idx].frame_id]);
-        else{
-            for(uint32_t k = 0; k < run; k++){
+        while (idx + run < count && run < COALESCE_MAX_PAGES
+               && list[idx + run].page_id == list[idx + run - 1].page_id + 1) {
+            run++;
+        }
+        if (run == 1) {
+            write_single_frame(pager, &pager->frames[list[idx].frame_id]);
+        } else {
+            for (uint32_t k = 0; k < run; k++) {
                 BufferFrame *f = &pager->frames[list[idx + k].frame_id];
                 memcpy(staging + (size_t)k * PAGE_SIZE, f->data, PAGE_SIZE);
             }
             int64_t offset = (int64_t)list[idx].page_id * (int64_t)PAGE_SIZE;
             size_t total_bytes = (size_t)run * PAGE_SIZE;
-            if(pager_seek(pager->file_descriptor, offset, SEEK_SET) >= 0){
+            if (pager_seek(pager->file_descriptor, offset, SEEK_SET) >= 0) {
                 ssize_t written = write(pager->file_descriptor, staging, total_bytes);
                 STAT_INC(g_stat_writes);
-                if(written > 0){
+                if (written > 0) {
                     uint64_t end_pos = (uint64_t)offset + (uint64_t)total_bytes;
-                    if(end_pos > pager->file_length) pager->file_length = end_pos;
+                    if (end_pos > pager->file_length) pager->file_length = end_pos;
                 } else {
                     LOG_ERR("Coalesced write failed in pager_flush_dirty_batch");
                 }
             } else {
                 LOG_ERR("Seek failed in pager_flush_dirty_batch");
             }
-            for(uint32_t k = 0; k < run; k++){
+            for (uint32_t k = 0; k < run; k++) {
                 BufferFrame *f = &pager->frames[list[idx + k].frame_id];
-                if(f->is_dirty){
+                if (f->is_dirty) {
                     f->is_dirty = false;
-                    if(pager->dirty_count > 0) pager->dirty_count--;
+                    if (pager->dirty_count > 0) pager->dirty_count--;
                 }
             }
         }
         idx += run;
     }
-    free(staging);
     free(list);
 }
 
-/* --- Frame Acquisition & Clock Eviction --- */
+/* --- Frame Acquisition & Multi-Chance Clock Eviction --- */
 
 static uint32_t acquire_victim_frame(Pager *pager) {
     uint32_t cap = pager->pool_capacity;
-    for (uint32_t i = 0; i < cap; i++) {
-        uint32_t fid = (pager->clock_hand + i) % cap;
+
+    /* Fast-path: khi pool chưa đầy (num_pages <= cap), lấy trực tiếp theo clock_hand O(1) */
+    uint32_t hand = pager->clock_hand;
+    if (!pager->frames[hand].in_use) {
+        pager->clock_hand = (hand + 1 == cap) ? 0 : hand + 1;
+        return hand;
+    }
+
+    /* Quét tìm slot trống còn lại nếu có */
+    for (uint32_t i = 1; i < cap; i++) {
+        uint32_t fid = hand + i;
+        if (fid >= cap) fid -= cap;
         if (!pager->frames[fid].in_use) {
-            pager->clock_hand = (fid + 1);
-            if(pager->clock_hand == cap) pager->clock_hand = 0;
+            pager->clock_hand = (fid + 1 == cap) ? 0 : fid + 1;
             return fid;
         }
     }
 
-    for (uint32_t pass = 0; pass < 2 * cap; pass++) {
+    /* Multi-chance Clock Sweep: bảo vệ các trang hot (Root / Internal nodes) */
+    uint32_t max_steps = (MAX_REF_SCORE + 2) * cap;
+    for (uint32_t pass = 0; pass < max_steps; pass++) {
         uint32_t fid = pager->clock_hand;
-        pager->clock_hand = (fid + 1);
-        if(pager->clock_hand == cap) pager->clock_hand = 0;
+        pager->clock_hand = (fid + 1 == cap) ? 0 : fid + 1;
         BufferFrame *f = &pager->frames[fid];
 
         if (f->pin_count > 0) continue;
 
-        if (f->ref_bit) {
-            f->ref_bit = false;
+        if (f->ref_bit > 0) {
+            f->ref_bit--;
             continue;
         }
 
@@ -282,7 +298,8 @@ Pager *pager_open(const char *filename) {
 
     pager->frames = calloc(cap, sizeof(BufferFrame));
     pager->arena = malloc((size_t)cap * PAGE_SIZE);
-    uint32_t hash_size = next_pow2(cap * 2);
+    /* Tăng hệ số bảng băm lên 4x để load factor <= 25%, giảm va chạm tuyến tính về ~1.0 probe */
+    uint32_t hash_size = next_pow2(cap * 4);
     pager->hash_mask = hash_size - 1;
     pager->hash_table = malloc(hash_size * sizeof(HashEntry));
 
@@ -309,18 +326,18 @@ Pager *pager_open(const char *filename) {
 }
 
 void *pager_fetch_page(Pager *pager, uint32_t page_num) {
-    if (pager == NULL || page_num >= TABLE_MAX_PAGES) {
+    if (__builtin_expect(pager == NULL || page_num >= TABLE_MAX_PAGES, 0)) {
         LOG_ERR("Invalid pager or page_num out of bounds in pager_fetch_page");
         return NULL;
     }
     STAT_INC(g_stat_page_gets);
 
-    uint32_t fid = hash_lookup(pager, page_num);
-    if (fid != INVALID_FRAME_ID) {
+    uint32_t fid = hash_lookup_fast(pager, page_num);
+    if (__builtin_expect(fid != INVALID_FRAME_ID, 1)) {
         STAT_INC(g_stat_cache_hits);
         BufferFrame *f = &pager->frames[fid];
         f->pin_count++;
-        f->ref_bit = true;
+        if (f->ref_bit < MAX_REF_SCORE) f->ref_bit++;
         return f->data;
     }
 
@@ -332,8 +349,6 @@ void *pager_fetch_page(Pager *pager, uint32_t page_num) {
     }
 
     BufferFrame *f = &pager->frames[fid];
-    memset(f->data, 0, PAGE_SIZE);
-
     uint32_t disk_pages = (uint32_t)(pager->file_length / PAGE_SIZE + (pager->file_length % PAGE_SIZE != 0));
     if (page_num < disk_pages) {
         int64_t offset = (int64_t)page_num * (int64_t)PAGE_SIZE;
@@ -347,12 +362,17 @@ void *pager_fetch_page(Pager *pager, uint32_t page_num) {
             LOG_ERR("Error reading page from db file in pager_fetch_page");
             return NULL;
         }
+        if ((size_t)bytes_read < PAGE_SIZE) {
+            memset(f->data + bytes_read, 0, PAGE_SIZE - (size_t)bytes_read);
+        }
+    } else {
+        memset(f->data, 0, PAGE_SIZE);
     }
 
     f->page_id = page_num;
     f->pin_count = 1;
     f->is_dirty = false;
-    f->ref_bit = true;
+    f->ref_bit = 1;
     f->in_use = true;
     hash_insert(pager, page_num, fid);
 
@@ -363,7 +383,7 @@ void *pager_fetch_page(Pager *pager, uint32_t page_num) {
 }
 
 void *pager_new_page(Pager *pager, uint32_t *out_page_num) {
-    if (pager == NULL || pager->num_pages >= TABLE_MAX_PAGES) {
+    if (__builtin_expect(pager == NULL || pager->num_pages >= TABLE_MAX_PAGES, 0)) {
         LOG_ERR("Invalid pager or TABLE_MAX_PAGES reached in pager_new_page");
         return NULL;
     }
@@ -383,7 +403,7 @@ void *pager_new_page(Pager *pager, uint32_t *out_page_num) {
     f->page_id = new_id;
     f->pin_count = 1;
     f->is_dirty = true;
-    f->ref_bit = true;
+    f->ref_bit = 1;
     f->in_use = true;
     pager->dirty_count++;
     hash_insert(pager, new_id, fid);
@@ -393,15 +413,16 @@ void *pager_new_page(Pager *pager, uint32_t *out_page_num) {
 }
 
 bool pager_unpin_page(Pager *pager, uint32_t page_num, bool is_dirty) {
-    if (pager == NULL) return false;
-    uint32_t fid = hash_lookup(pager, page_num);
-    if (fid == INVALID_FRAME_ID) {
+    if (__builtin_expect(pager == NULL, 0)) return false;
+
+    uint32_t fid = hash_lookup_fast(pager, page_num);
+    if (__builtin_expect(fid == INVALID_FRAME_ID, 0)) {
         LOG_ERR("Attempted to unpin page not in Buffer Pool");
         return false;
     }
 
     BufferFrame *f = &pager->frames[fid];
-    if (f->pin_count == 0) {
+    if (__builtin_expect(f->pin_count == 0, 0)) {
         LOG_ERR("Unpinning page that already has pin_count == 0");
         return false;
     }
@@ -412,7 +433,7 @@ bool pager_unpin_page(Pager *pager, uint32_t page_num, bool is_dirty) {
     }
     f->pin_count--;
 
-    if (pager->dirty_count * 100 >= pager->pool_capacity * DIRTY_WATERMARK_PCT) {
+    if (__builtin_expect(pager->dirty_count * 100 >= pager->pool_capacity * DIRTY_WATERMARK_PCT, 0)) {
         pager_flush_dirty_batch(pager, true);
     }
     return true;
@@ -420,7 +441,7 @@ bool pager_unpin_page(Pager *pager, uint32_t page_num, bool is_dirty) {
 
 void pager_flush_page(Pager *pager, uint32_t page_num) {
     if (pager == NULL) return;
-    uint32_t fid = hash_lookup(pager, page_num);
+    uint32_t fid = hash_lookup_fast(pager, page_num);
     if (fid != INVALID_FRAME_ID) {
         write_single_frame(pager, &pager->frames[fid]);
     }
@@ -437,7 +458,7 @@ void pager_reset_pool(Pager *pager) {
         pager->frames[i].page_id = INVALID_PAGE_ID;
         pager->frames[i].pin_count = 0;
         pager->frames[i].is_dirty = false;
-        pager->frames[i].ref_bit = false;
+        pager->frames[i].ref_bit = 0;
         pager->frames[i].in_use = false;
     }
     uint32_t hash_size = pager->hash_mask + 1;

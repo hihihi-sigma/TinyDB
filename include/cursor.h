@@ -8,6 +8,7 @@ typedef struct Cursor{
     uint32_t page_num;
     uint32_t cell_num;
     bool end_of_table;
+    void *node;
 }Cursor;
 
 #endif

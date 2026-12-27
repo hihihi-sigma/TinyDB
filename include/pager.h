@@ -6,9 +6,9 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-#define PAGE_SIZE 4096
+#define PAGE_SIZE 16384 // 16 KB
 #define TABLE_MAX_PAGES 2097152
-#define DEFAULT_POOL_FRAMES 16384      // 16 MB mặc định (override qua TINYDB_POOL_FRAMES)
+#define DEFAULT_POOL_FRAMES 65536      // 64 MB mặc định (override qua TINYDB_POOL_FRAMES)
 #define DIRTY_WATERMARK_PCT 70        // Ngưỡng 70% dirty frames thì xả theo lô
 #define INVALID_FRAME_ID UINT32_MAX
 #define INVALID_PAGE_ID  UINT32_MAX
@@ -18,7 +18,7 @@ typedef struct {
     uint32_t page_id;
     uint32_t pin_count;
     bool     is_dirty;
-    bool     ref_bit;       // Clock (Second-Chance) eviction
+    uint8_t  ref_bit;       // Clock (Second-Chance) eviction
     bool     in_use;
     uint8_t *data;          // Trỏ tới lát cắt 4096 bytes trong arena
 } BufferFrame;
