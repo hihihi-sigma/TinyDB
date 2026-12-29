@@ -325,6 +325,65 @@ bool wal_read_frame(const Wal *wal, uint32_t num_frames, void *out_page_data) {
     return read_all_bytes(wal->fd, out_page_data, PAGE_SIZE) == (ssize_t)PAGE_SIZE;
 }
 
+static void wal_index_remove(Wal *wal, uint32_t page_id) {
+    if (!wal || !wal->index_table || wal->index_count == 0) {
+        return;
+    }
+
+    /* Dùng đúng hàm băm đang có trong wal_index_set / wal_find_frame của bạn */
+    uint32_t idx = wal_hash_page_id(page_id) & wal->index_mask;
+
+    while (wal->index_table[idx].page_id != INVALID_PAGE_ID) {
+        if (wal->index_table[idx].page_id == page_id) {
+            uint32_t hole = idx;
+            uint32_t next = (hole + 1) & wal->index_mask;
+
+            /* Kéo lùi các phần tử bị đụng độ phía sau để không làm đứt chuỗi dò */
+            while (wal->index_table[next].page_id != INVALID_PAGE_ID) {
+                uint32_t natural = wal_hash_page_id(wal->index_table[next].page_id) & wal->index_mask;
+
+                /* Kiểm tra xem 'hole' có nằm trên đường dò từ 'natural' tới 'next' không
+                 * (xét cả trường hợp quay vòng qua cuối mảng khi hole > next) */
+                bool should_move = (hole < next)
+                    ? (natural <= hole || natural > next)
+                    : (natural <= hole && natural > next);
+
+                if (should_move) {
+                    wal->index_table[hole] = wal->index_table[next];
+                    hole = next;
+                }
+                next = (next + 1) & wal->index_mask;
+            }
+
+            wal->index_table[hole].page_id = INVALID_PAGE_ID;
+            wal->index_table[hole].frame_id = 0;
+            wal->index_count--;
+            return;
+        }
+        idx = (idx + 1) & wal->index_mask;
+    }
+}
+
+static bool wal_record_undo(Wal *wal, uint32_t page_id) {
+    uint32_t prev_frame = INVALID_PAGE_ID;
+    wal_find_frame(wal, page_id, &prev_frame);
+
+    if (wal->undo_count == wal->undo_cap) {
+        uint32_t new_cap = wal->undo_cap ? wal->undo_cap * 2 : 64;
+        WalUndoEntry *tmp = (WalUndoEntry *)realloc(wal->undo_log, sizeof(WalUndoEntry) * new_cap);
+        if (!tmp) {
+            return false;
+        }
+        wal->undo_log = tmp;
+        wal->undo_cap = new_cap;
+    }
+
+    wal->undo_log[wal->undo_count].page_id = page_id;
+    wal->undo_log[wal->undo_count].prev_frame_id = prev_frame;
+    wal->undo_count++;
+    return true;
+}
+
 bool wal_append_frames(
     Wal *wal,
     const uint32_t *page_ids,
@@ -332,7 +391,7 @@ bool wal_append_frames(
     uint32_t count,
     uint32_t db_size
 ) {
-    if (!wal || !page_ids || !pages || count == 0 || db_size == 0) {
+    if (!wal || !page_ids || !pages || count == 0) {
         return false;
     }
 
@@ -389,12 +448,17 @@ bool wal_append_frames(
     }
 
     /* 3. Ép xuống ổ đĩa vật lý nếu bật TINYDB_WAL_SYNC=1 */
-    if (wal->sync_on_commit) {
+    if (db_size > 0 && wal->sync_on_commit) {
         wal_sync_fd(wal->fd);
     }
 
     /* 4. Đĩa đã an toàn 100% -> Cập nhật bản đồ index_table và mốc trạng thái trên RAM */
     for (uint32_t i = 0; i < count; i++) {
+        if (db_size == 0) {
+            if (!wal_record_undo(wal, page_ids[i])) {
+                return false;
+            }
+        }
         if (!wal_index_set(wal, page_ids[i], wal->num_frames + i)) {
             return false;
         }
@@ -403,6 +467,10 @@ bool wal_append_frames(
     wal->num_frames += count;
     wal->s1 = cur_s1;
     wal->s2 = cur_s2;
+
+    if (db_size > 0) {
+        wal_mark_committed(wal);
+    }
     return true;
 }
 
@@ -614,4 +682,33 @@ bool wal_reset(Wal *wal) {
         wal_sync_fd(wal->fd);
     }
     return true;
+}
+
+void wal_mark_committed(Wal *wal) {
+    if (!wal) {
+        return;
+    }
+    wal->committed_num_frames = wal->num_frames;
+    wal->committed_s1 = wal->s1;
+    wal->committed_s2 = wal->s2;
+    wal->undo_count = 0;
+}
+
+void wal_rollback(Wal *wal) {
+    if (!wal) {
+        return;
+    }
+    /* Duyệt ngược stack LIFO để hoàn tác wal->index_table về đúng trạng thái trước BEGIN */
+    for (uint32_t i = wal->undo_count; i > 0; i--) {
+        WalUndoEntry e = wal->undo_log[i - 1];
+        if (e.prev_frame_id == INVALID_PAGE_ID) {
+            wal_index_remove(wal, e.page_id);
+        } else {
+            wal_index_set(wal, e.page_id, e.prev_frame_id);
+        }
+    }
+    wal->undo_count = 0;
+    wal->num_frames = wal->committed_num_frames;
+    wal->s1 = wal->committed_s1;
+    wal->s2 = wal->committed_s2;
 }

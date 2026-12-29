@@ -26,7 +26,10 @@ typedef enum{
     EXECUTE_TABLE_FULL,
     EXECUTE_NOT_FOUND, // if cannot find the index to delete
     EXECUTE_NULL, // if code run into DB null
-    EXECUTE_DUPLICATE_ID
+    EXECUTE_DUPLICATE_ID,
+    EXECUTE_TX_ALREADY_ACTIVE,
+    EXECUTE_NO_ACTIVE_TX,
+    EXECUTE_TX_FAILED
 }ExecuteResult; // check that if the statement is executed success or not
 
 typedef struct Table{
@@ -68,6 +71,12 @@ ExecuteResult table_select_at(Table *table, const WhereClause *sql);
 Table *db_open(const char *filename);
 
 void db_close(Table *table);
+
+ExecuteResult table_begin(Table *table);
+
+ExecuteResult table_commit(Table *table);
+
+ExecuteResult table_rollback(Table *table);
 
 #endif
 

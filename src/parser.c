@@ -101,5 +101,17 @@ PrepareResult prepare_statement(InputBuffer *input, Statement *statement){
         if(n != 2) return PrepareResult_SYNTAX_ERROR;
         return parse_where_clause(input->Buffer + 7 + offset, statement->where);
     }
+    else if(str_ieq(input->Buffer, "BEGIN", 5, 0) && is_blank_rest(input->Buffer + 5)){
+        statement->type = STATEMENT_BEGIN;
+        return PrepareResult_SUCCESS;
+    }
+    else if(str_ieq(input->Buffer, "COMMIT", 6, 0) && is_blank_rest(input->Buffer + 6)){
+        statement->type = STATEMENT_COMMIT;
+        return PrepareResult_SUCCESS;
+    }
+    else if(str_ieq(input->Buffer, "ROLLBACK", 8, 0) && is_blank_rest(input->Buffer + 8)){
+        statement->type = STATEMENT_ROLLBACK;
+        return PrepareResult_SUCCESS;
+    }
     return PrepareResult_UNRECOGNIZED_STATEMENT;
 }

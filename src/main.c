@@ -76,6 +76,15 @@ int main(void){
         else if(exe == EXECUTE_NULL){
             printf("NULL\n");
         }
+        else if(exe == EXECUTE_TX_ALREADY_ACTIVE){
+            printf("Transaction already active\n");
+        }
+        else if(exe == EXECUTE_NO_ACTIVE_TX){
+            printf("No active transaction\n");
+        }
+        else if(exe == EXECUTE_TX_FAILED){
+            printf("Transaction failed\n");
+        }
         else{
             printf("Executed Successfully\n");
         }

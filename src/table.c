@@ -815,6 +815,7 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
 
 ExecuteResult clear(Table *table) {
     if (table == NULL || table->pager == NULL) return EXECUTE_NULL;
+    if(table->pager->in_transaction) return EXECUTE_TX_ALREADY_ACTIVE;
     Pager *pager = table->pager;
     pager_reset_pool(pager);
     void *root_node = pager_new_page(pager, &table->root_page_num);
@@ -827,5 +828,35 @@ ExecuteResult clear(Table *table) {
     set_node_root(root_node, true);
     pager_unpin_page(pager, table->root_page_num, true);
     table->root_node = pager_fetch_page(pager, table->root_page_num);
+    return EXECUTE_SUCCESS;
+}
+
+ExecuteResult table_begin(Table *table){
+    if(table == NULL || table->pager == NULL) return EXECUTE_NULL;
+    if (table->pager->in_transaction) return EXECUTE_TX_ALREADY_ACTIVE;
+    return pager_begin_tx(table->pager) ? EXECUTE_SUCCESS : EXECUTE_TX_FAILED;
+}
+
+ExecuteResult table_commit(Table *table) {
+    if (table == NULL || table->pager == NULL) return EXECUTE_NULL;
+    if (!table->pager->in_transaction) return EXECUTE_NO_ACTIVE_TX;
+    return pager_commit_tx(table->pager) ? EXECUTE_SUCCESS : EXECUTE_TX_FAILED;
+}
+
+ExecuteResult table_rollback(Table *table) {
+    if (table == NULL || table->pager == NULL) return EXECUTE_NULL;
+    if (!table->pager->in_transaction) return EXECUTE_NO_ACTIVE_TX;
+
+    if (table->root_node != NULL) {
+        pager_unpin_page(table->pager, table->root_page_num, false);
+        table->root_node = NULL;
+    }
+
+    bool ok = pager_rollback_tx(table->pager);
+
+    table->root_node = pager_fetch_page(table->pager, table->root_page_num);
+    if (!ok || table->root_node == NULL) {
+        return EXECUTE_TX_FAILED;
+    }
     return EXECUTE_SUCCESS;
 }

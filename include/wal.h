@@ -37,6 +37,11 @@ typedef struct{
     const uint8_t *data;
 } WalCommitPage;
 
+typedef struct{
+    uint32_t page_id;
+    uint32_t prev_frame_id;
+} WalUndoEntry;
+
 typedef struct {
     int            fd;               // File descriptor của file .wal
     char          *path;             // Đường dẫn "<db_filename>.wal"
@@ -53,6 +58,13 @@ typedef struct {
     uint32_t       index_mask;
     uint32_t       index_count;      // Số trang duy nhất (unique page_id) đang có trong .wal
     WalIndexEntry *index_table;
+
+    uint32_t       committed_num_frames;
+    uint32_t       committed_s1;
+    uint32_t       committed_s2;
+    WalUndoEntry   *undo_log;
+    uint32_t       undo_count;
+    uint32_t       undo_cap;
 } Wal;
 
 Wal *wal_open(const char *db_filename, uint32_t *out_db_size);
@@ -68,5 +80,8 @@ bool wal_append_frames(
 bool wal_checkpoint(Wal *wal, int db_fd);
 bool wal_reset(Wal *wal);
 void wal_close(Wal *wal);
+void wal_mark_committed(Wal *wal);
+void wal_rollback(Wal *wal);
+
 
 #endif

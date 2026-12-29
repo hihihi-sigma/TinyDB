@@ -23,7 +23,10 @@ typedef enum{
     STATEMENT_SELECT,
     STATEMENT_DELETE,
     STATEMENT_UPDATE,
-    STATEMENT_CLEAR
+    STATEMENT_CLEAR,
+    STATEMENT_BEGIN,
+    STATEMENT_COMMIT,
+    STATEMENT_ROLLBACK
 }StatementType; // check which type of statement is
 
 typedef struct{

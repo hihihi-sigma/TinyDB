@@ -102,7 +102,7 @@ static void hash_remove(Pager * restrict pager, uint32_t page_id) {
 /* --- Low-level Disk Write & Write Coalescing --- */
 
 static void pager_maybe_checkpoint(Pager *pager) {
-    if (!pager || !pager->wal) return;
+    if (!pager || !pager->wal || pager->in_transaction) return;
     if (pager->wal->num_frames >= WAL_AUTO_CHECKPOINT_FRAMES) {
         if (wal_checkpoint(pager->wal, pager->file_descriptor)) {
             uint64_t expected_len = (uint64_t)pager->num_pages * (uint64_t)PAGE_SIZE;
@@ -143,7 +143,8 @@ static void pager_flush_dirty_batch(Pager *pager, bool only_unpinned) {
     }
 
     if (count > 0) {
-        if (wal_append_frames(pager->wal, page_ids, pages, count, pager->num_pages)) {
+        uint32_t commit_db_size = pager->in_transaction ? 0 : pager->num_pages;
+        if (wal_append_frames(pager->wal, page_ids, pages, count, commit_db_size)) {
             for (uint32_t i = 0; i < count; i++) {
                 BufferFrame *f = &pager->frames[frame_ids[i]];
                 if (f->is_dirty) {
@@ -442,7 +443,8 @@ void pager_flush_page(Pager *pager, uint32_t page_num) {
         if (!f->is_dirty) return;
 
         const void *page_ptr = f->data;
-        if (wal_append_frames(pager->wal, &page_num, &page_ptr, 1, pager->num_pages)) {
+        uint32_t commit_db_size = pager->in_transaction ? 0 : pager->num_pages;
+        if (wal_append_frames(pager->wal, &page_num, &page_ptr, 1, commit_db_size)) {
             f->is_dirty = false;
             if (pager->dirty_count > 0) pager->dirty_count--;
             pager_maybe_checkpoint(pager);
@@ -475,6 +477,8 @@ void pager_reset_pool(Pager *pager) {
     pager->dirty_count = 0;
     pager->file_length = 0;
     pager->num_pages = 0;
+    pager->in_transaction = 0;
+    pager->tx_start_num_pages = 0;
     if (ftruncate(pager->file_descriptor, 0) < 0) {
         LOG_ERR("Error truncating db file in pager_reset_pool");
     }
@@ -487,13 +491,13 @@ void pager_reset_pool(Pager *pager) {
 
 void pager_close(Pager *pager) {
     if (pager == NULL) return;
+    if(pager->in_transaction) pager_rollback_tx(pager);
     for (uint32_t i = 0; i < pager->pool_capacity; i++) {
         if (pager->frames[i].in_use && pager->frames[i].pin_count > 0) {
             fprintf(stderr, "[PIN LEAK] page_id=%u still pinned (count=%u) at pager_close!\n",
                     pager->frames[i].page_id, pager->frames[i].pin_count);
         }
     }
-
     /* 1. Xả nốt các trang dirty trên RAM vào WAL */
     pager_flush_all_dirty(pager);
 
@@ -518,3 +522,80 @@ void pager_close(Pager *pager) {
 uint32_t get_unused_page_num(Pager *pager) {
     return pager->num_pages++;
 }
+
+bool pager_begin_tx(Pager *pager){
+    if(!pager || pager->in_transaction) return false;
+    if(pager->dirty_count > 0){
+        pager_flush_dirty_batch(pager, false);
+        if(pager->dirty_count > 0) return false;
+    }
+    pager->in_transaction = true;
+    pager->tx_start_num_pages = pager->num_pages;
+    return true;
+}
+
+bool pager_commit_tx(Pager *pager){
+    if(!pager || !pager->in_transaction) return false;
+    pager->in_transaction = false;
+    if(pager->dirty_count > 0){
+        pager_flush_dirty_batch(pager, false);
+        if(pager->dirty_count > 0) return false;
+    }
+    else if(pager->wal && pager->wal->num_frames > pager->wal->committed_num_frames){
+        void *p0 = pager_fetch_page(pager, 0);
+        if (!p0) {
+            return false;
+        }
+        uint32_t pid0 = 0;
+        const void *pages_arr[1] = { p0 };
+        bool ok = wal_append_frames(pager->wal, &pid0, pages_arr, 1, pager->num_pages);
+        pager_unpin_page(pager, 0, false);
+        if (!ok) {
+            return false;
+        }
+        pager_maybe_checkpoint(pager);
+    }
+    return true;
+}
+
+static void pager_invalidate_page(Pager *pager, uint32_t page_id){
+    uint32_t fid = hash_lookup_fast(pager, page_id);
+    if(fid != INVALID_FRAME_ID){
+        BufferFrame *f = &pager->frames[fid];
+        if(f->is_dirty && pager->dirty_count > 0) pager->dirty_count--;
+        hash_remove(pager, page_id);
+        f->page_id = INVALID_PAGE_ID;
+        f->pin_count = 0;
+        f->is_dirty = false;
+        f->ref_bit = 0;
+        f->in_use = false;
+    }
+}
+
+bool pager_rollback_tx(Pager *pager){
+    if(!pager || !pager->in_transaction) return false;
+    if(pager->wal){
+        for(uint32_t i = 0; i < pager->wal->undo_count; i++){
+            pager_invalidate_page(pager, pager->wal->undo_log[i].page_id);
+        }
+    }
+    for (uint32_t i = 0; i < pager->pool_capacity; i++) {
+        BufferFrame *f = &pager->frames[i];
+        if (f->in_use && (f->is_dirty || f->page_id >= pager->tx_start_num_pages)) {
+            hash_remove(pager, f->page_id);
+            f->page_id = INVALID_PAGE_ID;
+            f->pin_count = 0;
+            f->is_dirty = false;
+            f->ref_bit = 0;
+            f->in_use = false;
+        }
+    }
+    pager->dirty_count = 0;
+    if (pager->wal) {
+        wal_rollback(pager->wal);
+    }
+    pager->num_pages = pager->tx_start_num_pages;
+    pager->in_transaction = false;
+    return true;
+}
+

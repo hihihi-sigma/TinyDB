@@ -37,6 +37,10 @@ typedef struct {
     /* Open-addressing Hash Table (kích thước lũy thừa của 2 >= 2 * pool_capacity) */
     uint32_t     hash_mask;     // hash_size - 1 (dùng bitwise AND thay cho %)
     HashEntry   *hash_table;
+
+    // Begin - Commit
+    bool        in_transaction; // True -> Begin-Commit
+    uint32_t    tx_start_num_pages;
 } Pager;
 
 Pager   *pager_open(const char *filename);
@@ -48,6 +52,9 @@ void     pager_flush_all_dirty(Pager *pager);
 void     pager_reset_pool(Pager *pager);
 void     pager_close(Pager *pager);
 uint32_t get_unused_page_num(Pager *pager);
+bool pager_begin_tx(Pager *pager);
+bool pager_commit_tx(Pager *pager);
+bool pager_rollback_tx(Pager *pager);
 
 #ifdef TINYDB_STATS
 extern uint64_t g_stat_reads, g_stat_writes, g_stat_seeks;

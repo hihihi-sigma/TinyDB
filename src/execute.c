@@ -21,5 +21,14 @@ ExecuteResult execute_statement(Table *tiny_db, Statement *input){
     else if(input->type == STATEMENT_UPDATE){
         return table_update_at(tiny_db, &input->row_to_insert, input->where);
     }
+    else if(input->type == STATEMENT_BEGIN){
+        return table_begin(tiny_db);
+    }
+    else if(input->type == STATEMENT_COMMIT){
+        return table_commit(tiny_db);
+    }
+    else if(input->type == STATEMENT_ROLLBACK){
+        return table_rollback(tiny_db);
+    }
     return EXECUTE_SUCCESS;
 }
