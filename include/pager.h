@@ -5,14 +5,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
-
-#define PAGE_SIZE 16384 // 16 KB
-#define TABLE_MAX_PAGES 2097152
-#define DEFAULT_POOL_FRAMES 65536      // 64 MB mặc định (override qua TINYDB_POOL_FRAMES)
-#define DIRTY_WATERMARK_PCT 70        // Ngưỡng 70% dirty frames thì xả theo lô
-#define INVALID_FRAME_ID UINT32_MAX
-#define INVALID_PAGE_ID  UINT32_MAX
-#define LOG_ERR(msg) fprintf(stderr, "[ERR] %s:%d (%s): %s\n", __FILE__, __LINE__, __func__, msg)
+#include <wal.h>
+#include <page.h>   
 
 typedef struct {
     uint32_t page_id;
@@ -32,7 +26,7 @@ typedef struct {
     int          file_descriptor;
     uint64_t     file_length;
     uint32_t     num_pages;
-
+    Wal *wal;
     /* Buffer Pool */
     uint32_t     pool_capacity;
     uint32_t     clock_hand;

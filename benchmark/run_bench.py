@@ -21,6 +21,7 @@ ENGINE_SRCS = [
     "src/table.c",
     "src/btree.c",
     "src/pager.c",
+    "src/wal.c",
     "src/where.c",
     "src/parser.c",
     "src/execute.c",
