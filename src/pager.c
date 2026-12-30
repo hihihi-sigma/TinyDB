@@ -4,8 +4,18 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <io.h>
+#else
+#include <unistd.h>
 #endif
 
 #ifdef TINYDB_STATS
@@ -26,6 +36,50 @@ static inline int64_t pager_seek(int fd, int64_t offset, int origin) {
     return _lseeki64(fd, offset, origin);
 #else
     return (int64_t)lseek(fd, (off_t)offset, origin);
+#endif
+}
+
+static ssize_t pager_pread(int fd, void *buf, size_t len, int64_t offset) {
+    if (offset < 0) return -1;
+    uint8_t *p = (uint8_t *)buf;
+    size_t total = 0;
+
+#ifdef _WIN32
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+
+    while (total < len) {
+        uint64_t cur = (uint64_t)offset + (uint64_t)total;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.Offset     = (DWORD)(cur & 0xFFFFFFFFULL);
+        ov.OffsetHigh = (DWORD)(cur >> 32);
+
+        size_t rem = len - total;
+        DWORD to_read = rem > 0x7FFFFFFFUL ? 0x7FFFFFFFUL : (DWORD)rem;
+        DWORD bytes_read = 0;
+
+        if (!ReadFile(h, p + total, to_read, &bytes_read, &ov)) {
+            if (GetLastError() == ERROR_HANDLE_EOF) break;
+            return -1;
+        }
+        if (bytes_read == 0) break;
+        STAT_INC(g_stat_reads);
+        total += (size_t)bytes_read;
+    }
+    return (ssize_t)total;
+#else
+    while (total < len) {
+        ssize_t n = pread(fd, p + total, len - total, (off_t)(offset + (int64_t)total));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) break;
+        STAT_INC(g_stat_reads);
+        total += (size_t)n;
+    }
+    return (ssize_t)total;
 #endif
 }
 
@@ -346,14 +400,9 @@ void *pager_fetch_page(Pager *pager, uint32_t page_num) {
         }
         STAT_INC(g_stat_reads);
     } else if (page_num < disk_pages) {
-        /* 2. Chưa bị sửa trong WAL -> đọc bản gốc từ file .db */
+        /* 2. Chưa bị sửa trong WAL -> đọc bản gốc từ file .db bằng 1 syscall */
         int64_t offset = (int64_t)page_num * (int64_t)PAGE_SIZE;
-        if (pager_seek(pager->file_descriptor, offset, SEEK_SET) < 0) {
-            LOG_ERR("Error seeking in db file in pager_fetch_page");
-            return NULL;
-        }
-        ssize_t bytes_read = read(pager->file_descriptor, f->data, PAGE_SIZE);
-        STAT_INC(g_stat_reads);
+        ssize_t bytes_read = pager_pread(pager->file_descriptor, f->data, PAGE_SIZE, offset);
         if (bytes_read < 0) {
             LOG_ERR("Error reading page from db file in pager_fetch_page");
             return NULL;

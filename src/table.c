@@ -315,8 +315,204 @@ ExecuteResult table_select_at(Table *table, const WhereClause *sql) {
     return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
 }
 
+/* Xóa del_count phần tử liên tiếp bắt đầu từ idx trên trang lá và cập nhật dead_bytes */
+static void leaf_remove_range_slots(void *node, uint32_t idx, uint32_t del_count) {
+    uint32_t num_cells = *leaf_node_num_cells(node);
+    if (del_count == 0 || idx >= num_cells) return;
+    if (idx + del_count > num_cells) del_count = num_cells - idx;
+
+    uint32_t *keys = leaf_node_keys(node);
+    uint16_t *old_offsets = leaf_node_offsets(node);
+
+    uint32_t added_dead = 0;
+    for (uint32_t i = 0; i < del_count; i++) {
+        added_dead += leaf_packed_payload_len((const uint8_t *)node + old_offsets[idx + i]);
+    }
+
+    uint32_t new_num = num_cells - del_count;
+    uint32_t tail = num_cells - (idx + del_count);
+
+    /* 1. Dịch mảng keys[] sang trái */
+    if (tail > 0) {
+        memmove(keys + idx, keys + idx + del_count, tail * LEAF_NODE_KEY_SIZE);
+    }
+
+    /* 2. Vì num_cells giảm, mảng offsets[] dịch sang trái del_count * 4 bytes */
+    uint16_t *new_offsets = (uint16_t *)((uint8_t *)node + LEAF_NODE_KEYS_OFFSET +
+                                         (size_t)new_num * LEAF_NODE_KEY_SIZE);
+    if (idx > 0) {
+        memmove(new_offsets, old_offsets, idx * LEAF_NODE_OFFSET_SIZE);
+    }
+    if (tail > 0) {
+        memmove(new_offsets + idx, old_offsets + idx + del_count, tail * LEAF_NODE_OFFSET_SIZE);
+    }
+
+    *leaf_node_num_cells(node) = new_num;
+    *leaf_node_dead_bytes(node) = (uint16_t)(*leaf_node_dead_bytes(node) + added_dead);
+}
+
+/* Cập nhật 1 cell tại idx; trả về true nếu xong tại trang hiện tại, false nếu đã split trang */
+static bool leaf_update_cell(Table *table, Cursor *cursor, void *node, uint32_t idx,
+                             const Row *input, uint8_t new_ulen, uint8_t new_elen, uint16_t new_len) {
+    uint8_t *old_ptr = (uint8_t *)leaf_node_value(node, idx);
+    uint16_t old_len = leaf_packed_payload_len(old_ptr);
+
+    /* Trường hợp 1: Dữ liệu mới ngắn hơn hoặc bằng ô cũ -> ghi đè tại chỗ */
+    if (new_len <= old_len) {
+        serialize_leaf_raw(input, new_ulen, new_elen, old_ptr);
+        *leaf_node_dead_bytes(node) = (uint16_t)(*leaf_node_dead_bytes(node) + (old_len - new_len));
+        return true;
+    }
+
+    /* Trường hợp 2a: Dữ liệu mới dài hơn nhưng khoảng trống liền mạch ở giữa vẫn đủ */
+    if (leaf_node_contiguous_free(node) >= new_len) {
+        uint16_t new_start = (uint16_t)(*leaf_node_data_start(node) - new_len);
+        serialize_leaf_raw(input, new_ulen, new_elen, (uint8_t *)node + new_start);
+        *leaf_node_data_start(node) = new_start;
+        leaf_node_offsets(node)[idx] = new_start;
+        *leaf_node_dead_bytes(node) = (uint16_t)(*leaf_node_dead_bytes(node) + old_len);
+        return true;
+    }
+
+    /* Trường hợp 2b: Khoảng trống + rác chết + ô cũ đủ chứa -> dồn mảnh trừ ô idx rồi ghi mới */
+    uint32_t reclaimable = leaf_node_contiguous_free(node) +
+                           (uint32_t)(*leaf_node_dead_bytes(node)) +
+                           (uint32_t)old_len;
+    if (reclaimable >= new_len) {
+        uint32_t num_cells = *leaf_node_num_cells(node);
+        uint16_t *offsets = leaf_node_offsets(node);
+        uint8_t tmp[PAGE_SIZE];
+        uint16_t write_pos = PAGE_SIZE;
+
+        for (uint32_t i = 0; i < num_cells; i++) {
+            if (i == idx) continue;
+            const uint8_t *src = (const uint8_t *)node + offsets[i];
+            uint16_t plen = leaf_packed_payload_len(src);
+            write_pos = (uint16_t)(write_pos - plen);
+            memcpy(tmp + write_pos, src, plen);
+            offsets[i] = write_pos;
+        }
+        write_pos = (uint16_t)(write_pos - new_len);
+        serialize_leaf_raw(input, new_ulen, new_elen, tmp + write_pos);
+        offsets[idx] = write_pos;
+
+        memcpy((uint8_t *)node + write_pos, tmp + write_pos, PAGE_SIZE - write_pos);
+        *leaf_node_data_start(node) = write_pos;
+        *leaf_node_dead_bytes(node) = 0;
+        return true;
+    }
+
+    /* Trường hợp 3: Trang hết sạch chỗ kể cả sau khi dồn mảnh -> tách trực tiếp tại chỗ */
+    uint32_t num_cells = *leaf_node_num_cells(node);
+    uint32_t old_max = *leaf_node_key(node, num_cells - 1);
+
+    uint32_t new_page_num;
+    void *new_node = pager_new_page(table->pager, &new_page_num);
+    if (new_node == NULL) {
+        LOG_ERR("Allocate new_node failed in leaf_update_cell");
+        pager_unpin_page(table->pager, cursor->page_num, false);
+        cursor->node = NULL;
+        return false;
+    }
+
+    initialize_leaf_node(new_node);
+    *node_parent(new_node) = *node_parent(node);
+    *leaf_node_next_leaf(new_node) = *leaf_node_next_leaf(node);
+    *leaf_node_next_leaf(node) = new_page_num;
+
+    uint8_t old_copy[PAGE_SIZE];
+    memcpy(old_copy, node, PAGE_SIZE);
+
+    const uint32_t *old_keys = leaf_node_keys(old_copy);
+    const uint16_t *old_offsets = leaf_node_offsets(old_copy);
+
+    uint16_t plen[LEAF_NODE_MAX_CELLS];
+    uint32_t total_bytes = 0;
+    for (uint32_t i = 0; i < num_cells; i++) {
+        plen[i] = (i == idx) ? new_len : leaf_packed_payload_len(old_copy + old_offsets[i]);
+        total_bytes += LEAF_NODE_SLOT_OVERHEAD + (uint32_t)plen[i];
+    }
+
+    /* Chia điểm cắt theo ~50% dung lượng byte thực tế */
+    uint32_t acc_bytes = 0;
+    uint32_t half_bytes = total_bytes / 2;
+    uint32_t left_count = 1;
+    for (uint32_t i = 0; i < num_cells - 1; i++) {
+        acc_bytes += LEAF_NODE_SLOT_OVERHEAD + (uint32_t)plen[i];
+        left_count = i + 1;
+        if (acc_bytes >= half_bytes) break;
+    }
+    uint32_t right_count = num_cells - left_count;
+
+    /* Đóng gói lại trang trái (node) */
+    *leaf_node_num_cells(node) = left_count;
+    uint32_t *l_keys = leaf_node_keys(node);
+    uint16_t *l_offs = leaf_node_offsets(node);
+    uint16_t l_pos = PAGE_SIZE;
+    for (uint32_t i = 0; i < left_count; i++) {
+        l_pos = (uint16_t)(l_pos - plen[i]);
+        if (i == idx) {
+            serialize_leaf_raw(input, new_ulen, new_elen, (uint8_t *)node + l_pos);
+        } else {
+            memcpy((uint8_t *)node + l_pos, old_copy + old_offsets[i], plen[i]);
+        }
+        l_keys[i] = old_keys[i];
+        l_offs[i] = l_pos;
+    }
+    *leaf_node_data_start(node) = l_pos;
+    *leaf_node_dead_bytes(node) = 0;
+
+    /* Đóng gói trang phải (new_node) */
+    *leaf_node_num_cells(new_node) = right_count;
+    uint32_t *r_keys = leaf_node_keys(new_node);
+    uint16_t *r_offs = leaf_node_offsets(new_node);
+    uint16_t r_pos = PAGE_SIZE;
+    for (uint32_t i = 0; i < right_count; i++) {
+        uint32_t g = left_count + i;
+        r_pos = (uint16_t)(r_pos - plen[g]);
+        if (g == idx) {
+            serialize_leaf_raw(input, new_ulen, new_elen, (uint8_t *)new_node + r_pos);
+        } else {
+            memcpy((uint8_t *)new_node + r_pos, old_copy + old_offsets[g], plen[g]);
+        }
+        r_keys[i] = old_keys[g];
+        r_offs[i] = r_pos;
+    }
+    *leaf_node_data_start(new_node) = r_pos;
+    *leaf_node_dead_bytes(new_node) = 0;
+
+    bool was_root = is_node_root(node);
+    uint32_t parent_page_num = *node_parent(node);
+    uint32_t new_max = *leaf_node_key(node, left_count - 1);
+
+    pager_unpin_page(table->pager, cursor->page_num, true);
+    pager_unpin_page(table->pager, new_page_num, true);
+    cursor->node = NULL;
+
+    if (was_root) {
+        create_new_root(table, new_page_num);
+    } else {
+        if (new_max != old_max) {
+            void *parent = pager_fetch_page(table->pager, parent_page_num);
+            if (parent == NULL) {
+                LOG_ERR("Fetch parent page failed in leaf_update_cell");
+                return false;
+            }
+            internal_node_key_update(parent, old_max, new_max);
+            pager_unpin_page(table->pager, parent_page_num, true);
+        }
+        internal_node_insert(table, parent_page_num, new_page_num);
+    }
+    return false;
+}
+
 ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) {
     if (table == NULL || input == NULL || sql == NULL) return EXECUTE_NULL;
+
+    /* Tính kích thước payload mới 1 lần duy nhất cho toàn bộ lệnh UPDATE */
+    uint8_t new_ulen = bounded_str_len(input->username, USERNAME_SIZE - 1);
+    uint8_t new_elen = bounded_str_len(input->email, EMAIL_SIZE - 1);
+    uint16_t new_len = (uint16_t)(2u + new_ulen + new_elen);
 
     bool is_id_cond = (sql->type == TYPE_COND && sql->col == WHERE_ID);
     bool is_modified = false;
@@ -334,12 +530,14 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
         ExecuteResult res = EXECUTE_NOT_FOUND;
         if (cursor.cell_num < num_cells &&
             *leaf_node_key(node, cursor.cell_num) == sql->id) {
-            is_modified = true;
-            Row updated = *input;
-            serialize_leaf_value(&updated, leaf_node_value(node, cursor.cell_num));
+            if (leaf_update_cell(table, &cursor, node, cursor.cell_num, input, new_ulen, new_elen, new_len)) {
+                is_modified = true;
+            }
             res = EXECUTE_SUCCESS;
         }
-        pager_unpin_page(table->pager, cursor.page_num, is_modified);
+        if (cursor.node != NULL) {
+            pager_unpin_page(table->pager, cursor.page_num, is_modified);
+        }
         return res;
     }
 
@@ -351,7 +549,6 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
             return EXECUTE_NULL;
         }
         bool found = false;
-        Row updated = *input;
         void *node = cursor.node;
 
         while (node != NULL) {
@@ -363,12 +560,24 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
                 cursor.cell_num += 1;
             }
 
+            bool split_happened = false;
             while (cursor.cell_num < num_cells) {
-                serialize_leaf_value(&updated, leaf_node_value(node, cursor.cell_num));
-                is_modified = true;
+                uint32_t cell_id = *leaf_node_key(node, cursor.cell_num);
                 found = true;
+                if (!leaf_update_cell(table, &cursor, node, cursor.cell_num, input, new_ulen, new_elen, new_len)) {
+                    split_happened = true;
+                    if (!table_find(table, cell_id, &cursor)) return EXECUTE_SUCCESS;
+                    node = cursor.node;
+                    if (cursor.cell_num < *leaf_node_num_cells(node) &&
+                        *leaf_node_key(node, cursor.cell_num) == cell_id) {
+                        cursor.cell_num += 1;
+                    }
+                    break;
+                }
+                is_modified = true;
                 cursor.cell_num += 1;
             }
+            if (split_happened) continue;
 
             uint32_t next_page = *leaf_node_next_leaf(node);
             pager_unpin_page(table->pager, cursor.page_num, is_modified);
@@ -377,6 +586,7 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
             cursor.page_num = next_page;
             cursor.cell_num = 0;
             node = pager_fetch_page(table->pager, next_page);
+            cursor.node = node;
         }
 
         return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
@@ -391,12 +601,12 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
         }
         bool found = false;
         bool done = false;
-        Row updated = *input;
         void *node = cursor.node;
 
         while (!done && node != NULL) {
             uint32_t num_cells = *leaf_node_num_cells(node);
             is_modified = false;
+            bool split_happened = false;
 
             while (cursor.cell_num < num_cells) {
                 uint32_t cell_id = *leaf_node_key(node, cursor.cell_num);
@@ -406,20 +616,31 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
                     done = true;
                     break;
                 }
-                serialize_leaf_value(&updated, leaf_node_value(node, cursor.cell_num));
-                is_modified = true;
                 found = true;
+                if (!leaf_update_cell(table, &cursor, node, cursor.cell_num, input, new_ulen, new_elen, new_len)) {
+                    split_happened = true;
+                    if (!table_find(table, cell_id, &cursor)) return EXECUTE_SUCCESS;
+                    node = cursor.node;
+                    if (cursor.cell_num < *leaf_node_num_cells(node) &&
+                        *leaf_node_key(node, cursor.cell_num) == cell_id) {
+                        cursor.cell_num += 1;
+                    }
+                    break;
+                }
+                is_modified = true;
                 cursor.cell_num += 1;
             }
+            if (split_happened) continue;
 
             uint32_t next_page = *leaf_node_next_leaf(node);
             pager_unpin_page(table->pager, cursor.page_num, is_modified);
 
-            if(done || next_page == 0) break;
+            if (done || next_page == 0) break;
 
             cursor.page_num = next_page;
             cursor.cell_num = 0;
             node = pager_fetch_page(table->pager, next_page);
+            cursor.node = node;
         }
 
         return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
@@ -462,12 +683,12 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
             bool found = false;
             bool done = false;
             Row row;
-            Row updated = *input;
             void *node = cursor.node;
 
             while (!done && node != NULL) {
                 uint32_t num_cells = *leaf_node_num_cells(node);
                 is_modified = false;
+                bool split_happened = false;
 
                 while (cursor.cell_num < num_cells) {
                     uint32_t cell_id = *leaf_node_key(node, cursor.cell_num);
@@ -480,13 +701,24 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
 
                     row.id = cell_id;
                     if (eval_where(sql, &row)) {
-                        is_modified = true;
-                        serialize_leaf_value(&updated, leaf_node_value(node, cursor.cell_num));
                         found = true;
+                        if (!leaf_update_cell(table, &cursor, node, cursor.cell_num, input, new_ulen, new_elen, new_len)) {
+                            split_happened = true;
+                            if (!table_find(table, cell_id, &cursor)) return EXECUTE_SUCCESS;
+                            node = cursor.node;
+                            if (cursor.cell_num < *leaf_node_num_cells(node) &&
+                                *leaf_node_key(node, cursor.cell_num) == cell_id) {
+                                cursor.cell_num += 1;
+                            }
+                            break;
+                        }
+                        is_modified = true;
                     }
 
                     cursor.cell_num += 1;
                 }
+                if (split_happened) continue;
+
                 uint32_t next_page = *leaf_node_next_leaf(node);
                 pager_unpin_page(table->pager, cursor.page_num, is_modified);
 
@@ -495,6 +727,7 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
                 cursor.page_num = next_page;
                 cursor.cell_num = 0;
                 node = pager_fetch_page(table->pager, next_page);
+                cursor.node = node;
             }
 
             return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
@@ -514,6 +747,7 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
     while (node != NULL) {
         uint32_t num_cells = *leaf_node_num_cells(node);
         is_modified = false;
+        bool split_happened = false;
 
         while (cursor.cell_num < num_cells) {
             void *val_ptr = leaf_node_value(node, cursor.cell_num);
@@ -521,12 +755,22 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
             deserialize_leaf_value(cell_id, val_ptr, &row);
 
             if (eval_where(sql, &row)) {
-                is_modified = true;
-                serialize_leaf_value(input, val_ptr);
                 found = true;
+                if (!leaf_update_cell(table, &cursor, node, cursor.cell_num, input, new_ulen, new_elen, new_len)) {
+                    split_happened = true;
+                    if (!table_find(table, cell_id, &cursor)) return EXECUTE_SUCCESS;
+                    node = cursor.node;
+                    if (cursor.cell_num < *leaf_node_num_cells(node) &&
+                        *leaf_node_key(node, cursor.cell_num) == cell_id) {
+                        cursor.cell_num += 1;
+                    }
+                    break;
+                }
+                is_modified = true;
             }
             cursor.cell_num += 1;
         }
+        if (split_happened) continue;
 
         uint32_t next_page = *leaf_node_next_leaf(node);
         pager_unpin_page(table->pager, cursor.page_num, is_modified);
@@ -535,6 +779,7 @@ ExecuteResult table_update_at(Table *table, Row *input, const WhereClause *sql) 
         cursor.page_num = next_page;
         cursor.cell_num = 0;
         node = pager_fetch_page(table->pager, next_page);
+        cursor.node = node;
     }
 
     return found ? EXECUTE_SUCCESS : EXECUTE_NOT_FOUND;
@@ -559,16 +804,7 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
         ExecuteResult res = EXECUTE_NOT_FOUND;
         if (cursor.cell_num < num_cells &&
             *leaf_node_key(node, cursor.cell_num) == sql->id) {
-            uint32_t idx = cursor.cell_num;
-            if (idx + 1 < num_cells) {
-                uint32_t tail = num_cells - idx - 1;
-                memmove(leaf_node_key(node, idx), leaf_node_key(node, idx + 1), tail * LEAF_NODE_KEY_SIZE);
-                memmove(leaf_node_value(node, idx), leaf_node_value(node, idx + 1), tail * LEAF_NODE_VALUE_SIZE);
-            }
-            num_cells -= 1;
-            *leaf_node_num_cells(node) = num_cells;
-            *leaf_node_key(node, num_cells) = 0;
-            memset(leaf_node_value(node, num_cells), 0, LEAF_NODE_VALUE_SIZE);
+            leaf_remove_range_slots(node, cursor.cell_num, 1);
             is_modified = true;
             res = EXECUTE_SUCCESS;
         }
@@ -597,10 +833,7 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
             }
 
             if (start_idx < num_cells) {
-                uint32_t del_count = num_cells - start_idx;
-                memset(leaf_node_key(node, start_idx), 0, del_count * LEAF_NODE_KEY_SIZE);
-                memset(leaf_node_value(node, start_idx), 0, del_count * LEAF_NODE_VALUE_SIZE);
-                *leaf_node_num_cells(node) = start_idx;
+                leaf_remove_range_slots(node, start_idx, num_cells - start_idx);
                 is_modified = true;
                 found = true;
             }
@@ -645,15 +878,7 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
 
             uint32_t del_count = del_end - cursor.cell_num;
             if (del_count > 0) {
-                uint32_t remain = num_cells - del_end;
-                if (remain > 0) {
-                    memmove(leaf_node_key(node, cursor.cell_num), leaf_node_key(node, del_end), remain * LEAF_NODE_KEY_SIZE);
-                    memmove(leaf_node_value(node, cursor.cell_num), leaf_node_value(node, del_end), remain * LEAF_NODE_VALUE_SIZE);
-                }
-                uint32_t new_num = num_cells - del_count;
-                memset(leaf_node_key(node, new_num), 0, del_count * LEAF_NODE_KEY_SIZE);
-                memset(leaf_node_value(node, new_num), 0, del_count * LEAF_NODE_VALUE_SIZE);
-                *leaf_node_num_cells(node) = new_num;
+                leaf_remove_range_slots(node, cursor.cell_num, del_count);
                 is_modified = true;
                 found = true;
             }
@@ -712,11 +937,14 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
             while (!done && node != NULL) {
                 is_modified = false;
                 uint32_t num_cells = *leaf_node_num_cells(node);
+                uint32_t *keys = leaf_node_keys(node);
+                uint16_t *old_offsets = leaf_node_offsets(node);
                 uint32_t write_idx = cursor.cell_num;
                 uint32_t read_idx = cursor.cell_num;
+                uint32_t added_dead = 0;
 
                 while (read_idx < num_cells) {
-                    uint32_t cell_id = *leaf_node_key(node, read_idx);
+                    uint32_t cell_id = keys[read_idx];
                     bool over = (upper_op == OP_LT) ? (cell_id >= upper_id)
                                                     : (cell_id >  upper_id);
                     if (over) {
@@ -724,14 +952,16 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
                         break;
                     }
 
-                    row.id = cell_id;
+                    uint16_t off = old_offsets[read_idx];
+                    deserialize_leaf_value(cell_id, (uint8_t *)node + off, &row);
                     if (eval_where(sql, &row)) {
+                        added_dead += leaf_packed_payload_len((uint8_t *)node + off);
                         found = true;
                         is_modified = true;
                     } else {
                         if (write_idx != read_idx) {
-                            *leaf_node_key(node, write_idx) = cell_id;
-                            memcpy(leaf_node_value(node, write_idx), leaf_node_value(node, read_idx), LEAF_NODE_VALUE_SIZE);
+                            keys[write_idx] = cell_id;
+                            old_offsets[write_idx] = off;
                         }
                         write_idx++;
                     }
@@ -741,14 +971,17 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
                 if (is_modified) {
                     uint32_t tail = num_cells - read_idx;
                     if (tail > 0 && write_idx != read_idx) {
-                        memmove(leaf_node_key(node, write_idx), leaf_node_key(node, read_idx), tail * LEAF_NODE_KEY_SIZE);
-                        memmove(leaf_node_value(node, write_idx), leaf_node_value(node, read_idx), tail * LEAF_NODE_VALUE_SIZE);
+                        memmove(keys + write_idx, keys + read_idx, tail * LEAF_NODE_KEY_SIZE);
+                        memmove(old_offsets + write_idx, old_offsets + read_idx, tail * LEAF_NODE_OFFSET_SIZE);
                     }
                     uint32_t new_num = write_idx + tail;
-                    uint32_t cleared = num_cells - new_num;
-                    memset(leaf_node_key(node, new_num), 0, cleared * LEAF_NODE_KEY_SIZE);
-                    memset(leaf_node_value(node, new_num), 0, cleared * LEAF_NODE_VALUE_SIZE);
+                    uint16_t *new_offsets = (uint16_t *)((uint8_t *)node + LEAF_NODE_KEYS_OFFSET +
+                                                         (size_t)new_num * LEAF_NODE_KEY_SIZE);
+                    if (new_num > 0) {
+                        memmove(new_offsets, old_offsets, new_num * LEAF_NODE_OFFSET_SIZE);
+                    }
                     *leaf_node_num_cells(node) = new_num;
+                    *leaf_node_dead_bytes(node) = (uint16_t)(*leaf_node_dead_bytes(node) + added_dead);
                 }
 
                 uint32_t next_page = *leaf_node_next_leaf(node);
@@ -776,29 +1009,37 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
 
     while (node != NULL) {
         uint32_t num_cells = *leaf_node_num_cells(node);
+        uint32_t *keys = leaf_node_keys(node);
+        uint16_t *old_offsets = leaf_node_offsets(node);
         is_modified = false;
         uint32_t write_idx = cursor.cell_num;
+        uint32_t added_dead = 0;
 
         for (uint32_t read_idx = cursor.cell_num; read_idx < num_cells; read_idx++) {
-            uint32_t cell_id = *leaf_node_key(node, read_idx);
-            deserialize_leaf_value(cell_id, leaf_node_value(node, read_idx), &row);
+            uint32_t cell_id = keys[read_idx];
+            uint16_t off = old_offsets[read_idx];
+            deserialize_leaf_value(cell_id, (uint8_t *)node + off, &row);
             if (eval_where(sql, &row)) {
+                added_dead += leaf_packed_payload_len((uint8_t *)node + off);
                 found = true;
                 is_modified = true;
             } else {
                 if (write_idx != read_idx) {
-                    *leaf_node_key(node, write_idx) = cell_id;
-                    memcpy(leaf_node_value(node, write_idx), leaf_node_value(node, read_idx), LEAF_NODE_VALUE_SIZE);
+                    keys[write_idx] = cell_id;
+                    old_offsets[write_idx] = off;
                 }
                 write_idx++;
             }
         }
 
         if (is_modified) {
-            uint32_t cleared = num_cells - write_idx;
-            memset(leaf_node_key(node, write_idx), 0, cleared * LEAF_NODE_KEY_SIZE);
-            memset(leaf_node_value(node, write_idx), 0, cleared * LEAF_NODE_VALUE_SIZE);
+            uint16_t *new_offsets = (uint16_t *)((uint8_t *)node + LEAF_NODE_KEYS_OFFSET +
+                                                 (size_t)write_idx * LEAF_NODE_KEY_SIZE);
+            if (write_idx > 0) {
+                memmove(new_offsets, old_offsets, write_idx * LEAF_NODE_OFFSET_SIZE);
+            }
             *leaf_node_num_cells(node) = write_idx;
+            *leaf_node_dead_bytes(node) = (uint16_t)(*leaf_node_dead_bytes(node) + added_dead);
         }
 
         uint32_t next_page = *leaf_node_next_leaf(node);
@@ -815,11 +1056,11 @@ ExecuteResult table_delete_at(Table *table, const WhereClause *sql) {
 
 ExecuteResult clear(Table *table) {
     if (table == NULL || table->pager == NULL) return EXECUTE_NULL;
-    if(table->pager->in_transaction) return EXECUTE_TX_ALREADY_ACTIVE;
+    if (table->pager->in_transaction) return EXECUTE_TX_ALREADY_ACTIVE;
     Pager *pager = table->pager;
     pager_reset_pool(pager);
     void *root_node = pager_new_page(pager, &table->root_page_num);
-    if(root_node == NULL){
+    if (root_node == NULL) {
         LOG_ERR("Allocate root_node failed in clear");
         table->root_node = NULL;
         return EXECUTE_NULL;

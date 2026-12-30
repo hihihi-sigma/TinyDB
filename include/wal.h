@@ -11,7 +11,7 @@
 #define WAL_HEADER_SIZE            32          // 8 * uint32_t = 32 bytes
 #define WAL_FRAME_HEADER_SIZE      24          // 6 * uint32_t = 24 bytes
 #define WAL_FRAME_SIZE             (WAL_FRAME_HEADER_SIZE + PAGE_SIZE) // 16,408 bytes
-#define WAL_AUTO_CHECKPOINT_FRAMES 1000        // ~16 MB thì tự động Checkpoint
+#define WAL_AUTO_CHECKPOINT_FRAMES 8192        // ~16 MB thì tự động Checkpoint
 
 typedef struct{
     uint32_t magic, version, page_size;

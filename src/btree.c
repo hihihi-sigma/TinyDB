@@ -36,6 +36,29 @@ void initialize_leaf_node(void *node) {
     set_node_root(node, 0);
     *leaf_node_num_cells(node) = 0;
     *leaf_node_next_leaf(node) = 0;
+    *leaf_node_data_start(node) = PAGE_SIZE;
+    *leaf_node_dead_bytes(node) = 0;
+}
+
+void leaf_node_compact(void *node){
+    uint32_t num_cells = *leaf_node_num_cells(node);
+    uint16_t *offsets = leaf_node_offsets(node);
+    uint8_t tmp[PAGE_SIZE];
+    uint16_t write_pos = PAGE_SIZE;
+
+    for(uint32_t i = 0; i < num_cells; i++){
+        const uint8_t *src = (const uint8_t *)node + offsets[i];
+        uint16_t plen = leaf_packed_payload_len(src);
+        write_pos = (uint16_t)(write_pos - plen);
+        memcpy(tmp + write_pos, src, plen);
+        offsets[i] = write_pos;
+    }
+
+    if(write_pos < PAGE_SIZE){
+        memcpy((uint8_t *)node + write_pos, tmp + write_pos, PAGE_SIZE - write_pos);
+    }
+    *leaf_node_data_start(node) = write_pos;
+    *leaf_node_dead_bytes(node) = 0;
 }
 
 bool leaf_node_find(Table *table, uint32_t page_num, uint32_t key, Cursor *cursor) {
@@ -64,29 +87,49 @@ void leaf_node_insert(Cursor *cursor, uint32_t key, Row *row) {
         }
         cursor->node = node;
     }
+    
+    uint16_t val_size = packed_leaf_value_size(row);
+    uint32_t needed = LEAF_NODE_SLOT_OVERHEAD + (uint32_t)val_size;
+
+    if(leaf_node_contiguous_free(node) < needed){
+        if (leaf_node_contiguous_free(node) + (uint32_t)(*leaf_node_dead_bytes(node)) >= needed) {
+            leaf_node_compact(node);
+        } else {
+            leaf_node_split_and_insert(cursor, key, row);
+            return;
+        }
+    }
+
     uint32_t num_cells = *leaf_node_num_cells(node);
-    if (num_cells >= LEAF_NODE_MAX_CELLS) {
-        leaf_node_split_and_insert(cursor, key, row);
-        return;
+    uint32_t idx = cursor->cell_num;
+    if (idx > num_cells) idx = num_cells;
+
+    /* 1. Ghi gói dữ liệu nén vào vùng đuôi trang (mọc từ phải sang trái) */
+    uint16_t new_data_start = (uint16_t)(*leaf_node_data_start(node) - val_size);
+    serialize_leaf_value(row, (uint8_t *)node + new_data_start);
+    *leaf_node_data_start(node) = new_data_start;
+
+    /* 2. Trượt mảng offsets[] và keys[] ở đầu trang (từ phải sang trái để không đè dữ liệu) */
+    uint32_t *keys = leaf_node_keys(node);
+    uint16_t *old_offsets = leaf_node_offsets(node);
+    uint16_t *new_offsets = (uint16_t *)((uint8_t *)old_offsets + LEAF_NODE_KEY_SIZE);
+
+    if (idx < num_cells) {
+        memmove(new_offsets + idx + 1, old_offsets + idx, (num_cells - idx) * LEAF_NODE_OFFSET_SIZE);
     }
-    if (cursor->cell_num < num_cells) {
-        uint32_t shift = num_cells - cursor->cell_num;
-        memmove(
-            leaf_node_key(node, cursor->cell_num + 1),
-            leaf_node_key(node, cursor->cell_num),
-            shift * LEAF_NODE_KEY_SIZE
-        );
-        memmove(
-            leaf_node_value(node, cursor->cell_num + 1),
-            leaf_node_value(node, cursor->cell_num),
-            shift * LEAF_NODE_VALUE_SIZE
-        );
+    if (idx > 0) {
+        memmove(new_offsets, old_offsets, idx * LEAF_NODE_OFFSET_SIZE);
     }
-    *leaf_node_num_cells(node) += 1;
-    *leaf_node_key(node, cursor->cell_num) = key;
-    serialize_leaf_value(row, leaf_node_value(node, cursor->cell_num));
+    if (idx < num_cells) {
+        memmove(keys + idx + 1, keys + idx, (num_cells - idx) * LEAF_NODE_KEY_SIZE);
+    }
+
+    keys[idx] = key;
+    new_offsets[idx] = new_data_start;
+    *leaf_node_num_cells(node) = num_cells + 1;
+
     pager_unpin_page(cursor->table->pager, cursor->page_num, true);
-    cursor->node = NULL;
+    cursor->node = NULL;    
 }
 
 void initialize_internal_node(void *node) {
@@ -254,6 +297,9 @@ void leaf_node_split_and_insert(Cursor *cursor, uint32_t key, Row *row) {
     uint32_t pos = cursor->cell_num;
     if (pos > num_cells) pos = num_cells;
 
+    /* Kiểm tra điều kiện chèn nối vào cuối trang lá ngoài cùng bên phải */
+    bool is_rightmost_append = (*leaf_node_next_leaf(old_node) == 0) && (pos == num_cells);
+
     uint32_t new_page_num;
     void *new_node = pager_new_page(cursor->table->pager, &new_page_num);
     if (new_node == NULL) {
@@ -267,55 +313,96 @@ void leaf_node_split_and_insert(Cursor *cursor, uint32_t key, Row *row) {
     *leaf_node_next_leaf(new_node) = *leaf_node_next_leaf(old_node);
     *leaf_node_next_leaf(old_node) = new_page_num;
 
-    uint32_t left_count = (total + 1) / 2;
-    uint32_t right_count = total - left_count;
+    uint16_t new_val_size = packed_leaf_value_size(row);
+    uint32_t left_count = 0;
 
-    if (pos >= left_count) {
-        uint32_t right_insert_idx = pos - left_count;
-        uint32_t before_count = right_insert_idx;
-        uint32_t after_count = num_cells - pos;
+    if (is_rightmost_append) {
+        left_count = num_cells;
 
-        if (before_count > 0) {
-            memcpy(leaf_node_key(new_node, 0),
-                   leaf_node_key(old_node, left_count),
-                   before_count * LEAF_NODE_KEY_SIZE);
-            memcpy(leaf_node_value(new_node, 0),
-                   leaf_node_value(old_node, left_count),
-                   before_count * LEAF_NODE_VALUE_SIZE);
-        }
-        *leaf_node_key(new_node, right_insert_idx) = key;
-        serialize_leaf_value(row, leaf_node_value(new_node, right_insert_idx));
-        if (after_count > 0) {
-            memcpy(leaf_node_key(new_node, right_insert_idx + 1),
-                   leaf_node_key(old_node, pos),
-                   after_count * LEAF_NODE_KEY_SIZE);
-            memcpy(leaf_node_value(new_node, right_insert_idx + 1),
-                   leaf_node_value(old_node, pos),
-                   after_count * LEAF_NODE_VALUE_SIZE);
-        }
+        uint16_t new_start = (uint16_t)(PAGE_SIZE - new_val_size);
+        serialize_leaf_value(row, (uint8_t *)new_node + new_start);
+        *leaf_node_num_cells(new_node) = 1;
+        *leaf_node_data_start(new_node) = new_start;
+        *leaf_node_dead_bytes(new_node) = 0;
+        *leaf_node_key(new_node, 0) = key;
+        leaf_node_offsets(new_node)[0] = new_start;
     } else {
-        memcpy(leaf_node_key(new_node, 0),
-               leaf_node_key(old_node, left_count - 1),
-               right_count * LEAF_NODE_KEY_SIZE);
-        memcpy(leaf_node_value(new_node, 0),
-               leaf_node_value(old_node, left_count - 1),
-               right_count * LEAF_NODE_VALUE_SIZE);
+        uint8_t old_copy[PAGE_SIZE];
+        memcpy(old_copy, old_node, PAGE_SIZE);
 
-        uint32_t shift_count = (left_count - 1) - pos;
-        if (shift_count > 0) {
-            memmove(leaf_node_key(old_node, pos + 1),
-                    leaf_node_key(old_node, pos),
-                    shift_count * LEAF_NODE_KEY_SIZE);
-            memmove(leaf_node_value(old_node, pos + 1),
-                    leaf_node_value(old_node, pos),
-                    shift_count * LEAF_NODE_VALUE_SIZE);
+        const uint32_t *old_keys = leaf_node_keys(old_copy);
+        const uint16_t *old_offsets = leaf_node_offsets(old_copy);
+
+        uint32_t all_keys[LEAF_NODE_MAX_CELLS + 1];
+        int32_t  src_idx[LEAF_NODE_MAX_CELLS + 1];
+        uint16_t plen[LEAF_NODE_MAX_CELLS + 1];
+        uint32_t total_bytes = 0;
+
+        for (uint32_t i = 0; i < total; i++) {
+            if (i < pos) {
+                all_keys[i] = old_keys[i];
+                src_idx[i]  = (int32_t)i;
+                plen[i]     = leaf_packed_payload_len(old_copy + old_offsets[i]);
+            } else if (i == pos) {
+                all_keys[i] = key;
+                src_idx[i]  = -1;
+                plen[i]     = new_val_size;
+            } else {
+                all_keys[i] = old_keys[i - 1];
+                src_idx[i]  = (int32_t)(i - 1);
+                plen[i]     = leaf_packed_payload_len(old_copy + old_offsets[i - 1]);
+            }
+            total_bytes += LEAF_NODE_SLOT_OVERHEAD + (uint32_t)plen[i];
         }
-        *leaf_node_key(old_node, pos) = key;
-        serialize_leaf_value(row, leaf_node_value(old_node, pos));
-    }
 
-    *leaf_node_num_cells(old_node) = left_count;
-    *leaf_node_num_cells(new_node) = right_count;
+        /* Chia điểm cắt theo ~50% dung lượng byte thực tế để cả 2 trang luôn vừa khít 16KB */
+        uint32_t acc_bytes = 0;
+        uint32_t half_bytes = total_bytes / 2;
+        left_count = 1;
+        for (uint32_t i = 0; i < total - 1; i++) {
+            acc_bytes += LEAF_NODE_SLOT_OVERHEAD + (uint32_t)plen[i];
+            left_count = i + 1;
+            if (acc_bytes >= half_bytes) break;
+        }
+        uint32_t right_count = total - left_count;
+
+        /* Đóng gói lại trang trái (old_node) */
+        *leaf_node_num_cells(old_node) = left_count;
+        uint32_t *l_keys = leaf_node_keys(old_node);
+        uint16_t *l_offs = leaf_node_offsets(old_node);
+        uint16_t l_pos = PAGE_SIZE;
+        for (uint32_t i = 0; i < left_count; i++) {
+            l_pos = (uint16_t)(l_pos - plen[i]);
+            if (src_idx[i] < 0) {
+                serialize_leaf_value(row, (uint8_t *)old_node + l_pos);
+            } else {
+                memcpy((uint8_t *)old_node + l_pos, old_copy + old_offsets[src_idx[i]], plen[i]);
+            }
+            l_keys[i] = all_keys[i];
+            l_offs[i] = l_pos;
+        }
+        *leaf_node_data_start(old_node) = l_pos;
+        *leaf_node_dead_bytes(old_node) = 0;
+
+        /* Đóng gói trang phải (new_node) */
+        *leaf_node_num_cells(new_node) = right_count;
+        uint32_t *r_keys = leaf_node_keys(new_node);
+        uint16_t *r_offs = leaf_node_offsets(new_node);
+        uint16_t r_pos = PAGE_SIZE;
+        for (uint32_t i = 0; i < right_count; i++) {
+            uint32_t g = left_count + i;
+            r_pos = (uint16_t)(r_pos - plen[g]);
+            if (src_idx[g] < 0) {
+                serialize_leaf_value(row, (uint8_t *)new_node + r_pos);
+            } else {
+                memcpy((uint8_t *)new_node + r_pos, old_copy + old_offsets[src_idx[g]], plen[g]);
+            }
+            r_keys[i] = all_keys[g];
+            r_offs[i] = r_pos;
+        }
+        *leaf_node_data_start(new_node) = r_pos;
+        *leaf_node_dead_bytes(new_node) = 0;
+    }
 
     if (is_node_root(old_node)) {
         pager_unpin_page(cursor->table->pager, cursor->page_num, true);
@@ -327,13 +414,15 @@ void leaf_node_split_and_insert(Cursor *cursor, uint32_t key, Row *row) {
         pager_unpin_page(cursor->table->pager, cursor->page_num, true);
         pager_unpin_page(cursor->table->pager, new_page_num, true);
 
-        void *parent = pager_fetch_page(cursor->table->pager, parent_page_num);
-        if (parent == NULL) {
-            LOG_ERR("Fetch parent page failed in leaf_node_split_and_insert");
-            return;
+        if (new_max != old_max) {
+            void *parent = pager_fetch_page(cursor->table->pager, parent_page_num);
+            if (parent == NULL) {
+                LOG_ERR("Fetch parent page failed in leaf_node_split_and_insert");
+                return;
+            }
+            internal_node_key_update(parent, old_max, new_max);
+            pager_unpin_page(cursor->table->pager, parent_page_num, true);
         }
-        internal_node_key_update(parent, old_max, new_max);
-        pager_unpin_page(cursor->table->pager, parent_page_num, true);
         internal_node_insert(cursor->table, parent_page_num, new_page_num);
     }
 }

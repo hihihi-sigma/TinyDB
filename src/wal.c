@@ -9,6 +9,10 @@
 #include <unistd.h>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <io.h>
 #endif
 
@@ -19,8 +23,9 @@ extern uint64_t g_stat_reads, g_stat_writes, g_stat_seeks;
 #define STAT_INC(x) ((void)0)
 #endif
 
-#define WAL_INITIAL_INDEX_CAP 4096 // Sức chứa ban đầu của bảng băm wal_index
-#define WAL_STAGING_FRAMES    16   // Buffer trên Stack (~262 KB) để gộp 1 syscall write
+#define WAL_INITIAL_INDEX_CAP   4096 // Sức chứa ban đầu của bảng băm wal_index
+#define WAL_STAGING_FRAMES      16   // Buffer trên Stack (~262 KB) để gộp 1 syscall write
+#define WAL_CKPT_COALESCE_PAGES 64   // Gom tối đa 64 trang liền kề (1 MB) mỗi lần checkpoint
 
 /* --- 1. Tương thích I/O đa nền tảng (Windows MSYS2 / POSIX) --- */
 
@@ -41,12 +46,36 @@ static inline void wal_sync_fd(int fd) {
 #endif
 }
 
-static bool write_all_bytes(int fd, const void *buf, size_t len) {
+static bool wal_pwrite(int fd, const void *buf, size_t len, int64_t offset) {
+    if (offset < 0) return false;
     const uint8_t *p = (const uint8_t *)buf;
     size_t written = 0;
 
+#ifdef _WIN32
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+
     while (written < len) {
-        ssize_t n = write(fd, p + written, len - written);
+        uint64_t cur = (uint64_t)offset + (uint64_t)written;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.Offset     = (DWORD)(cur & 0xFFFFFFFFULL);
+        ov.OffsetHigh = (DWORD)(cur >> 32);
+
+        size_t rem = len - written;
+        DWORD to_write = rem > 0x7FFFFFFFUL ? 0x7FFFFFFFUL : (DWORD)rem;
+        DWORD bytes_written = 0;
+
+        if (!WriteFile(h, p + written, to_write, &bytes_written, &ov) || bytes_written == 0) {
+            return false;
+        }
+        STAT_INC(g_stat_writes);
+        written += (size_t)bytes_written;
+    }
+    return true;
+#else
+    while (written < len) {
+        ssize_t n = pwrite(fd, p + written, len - written, (off_t)(offset + (int64_t)written));
         if (n < 0) {
             if (errno == EINTR) continue;
             return false;
@@ -56,6 +85,51 @@ static bool write_all_bytes(int fd, const void *buf, size_t len) {
         written += (size_t)n;
     }
     return true;
+#endif
+}
+
+static ssize_t wal_pread(int fd, void *buf, size_t len, int64_t offset) {
+    if (offset < 0) return -1;
+    uint8_t *p = (uint8_t *)buf;
+    size_t total = 0;
+
+#ifdef _WIN32
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+
+    while (total < len) {
+        uint64_t cur = (uint64_t)offset + (uint64_t)total;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.Offset     = (DWORD)(cur & 0xFFFFFFFFULL);
+        ov.OffsetHigh = (DWORD)(cur >> 32);
+
+        size_t rem = len - total;
+        DWORD to_read = rem > 0x7FFFFFFFUL ? 0x7FFFFFFFUL : (DWORD)rem;
+        DWORD bytes_read = 0;
+
+        if (!ReadFile(h, p + total, to_read, &bytes_read, &ov)) {
+            if (GetLastError() == ERROR_HANDLE_EOF) break;
+            return -1;
+        }
+        if (bytes_read == 0) break;
+        STAT_INC(g_stat_reads);
+        total += (size_t)bytes_read;
+    }
+    return (ssize_t)total;
+#else
+    while (total < len) {
+        ssize_t n = pread(fd, p + total, len - total, (off_t)(offset + (int64_t)total));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) break;
+        STAT_INC(g_stat_reads);
+        total += (size_t)n;
+    }
+    return (ssize_t)total;
+#endif
 }
 
 static ssize_t read_all_bytes(int fd, void *buf, size_t len) {
@@ -203,10 +277,7 @@ static bool wal_write_header(Wal *wal){
     hdr.checksum1 = s1;
     hdr.checksum2 = s2;
 
-    if (wal_seek(wal->fd, 0, SEEK_SET) != 0) {
-        return false;
-    }
-    if (!write_all_bytes(wal->fd, &hdr, sizeof(hdr))) {
+    if (!wal_pwrite(wal->fd, &hdr, sizeof(hdr), 0)) {
         return false;
     }
 
@@ -322,7 +393,7 @@ bool wal_read_frame(const Wal *wal, uint32_t num_frames, void *out_page_data) {
         return false;
     }
 
-    return read_all_bytes(wal->fd, out_page_data, PAGE_SIZE) == (ssize_t)PAGE_SIZE;
+    return wal_pread(wal->fd, out_page_data, PAGE_SIZE, data_offset) == (ssize_t)PAGE_SIZE;
 }
 
 static void wal_index_remove(Wal *wal, uint32_t page_id) {
@@ -401,14 +472,10 @@ bool wal_append_frames(
         }
     }
 
-    /* 1. Nhảy tới đúng vị trí frame hợp lệ tiếp theo (tự đè lên rác/frame chưa commit nếu có) */
+    /* 1. Tính vị trí frame hợp lệ tiếp theo (tự đè lên rác/frame chưa commit nếu có) */
     const uint64_t frame_total_size = (uint64_t)sizeof(WalFrameHeader) + PAGE_SIZE;
-    const int64_t start_offset = (int64_t)sizeof(WalFileHeader)
-                               + (int64_t)wal->num_frames * (int64_t)frame_total_size;
-
-    if (wal_seek(wal->fd, start_offset, SEEK_SET) < 0) {
-        return false;
-    }
+    int64_t cur_offset = (int64_t)sizeof(WalFileHeader)
+                       + (int64_t)wal->num_frames * (int64_t)frame_total_size;
 
     /* 2. Gom tối đa WAL_STAGING_FRAMES (16 frames ~ 256 KB) trên stack để xuất 1 syscall write() */
     uint8_t staging[WAL_STAGING_FRAMES * (sizeof(WalFrameHeader) + PAGE_SIZE)];
@@ -439,9 +506,10 @@ bool wal_append_frames(
         staged_count++;
 
         if (staged_count == WAL_STAGING_FRAMES || i == count - 1) {
-            if (!write_all_bytes(wal->fd, staging, staged_bytes)) {
+            if (!wal_pwrite(wal->fd, staging, staged_bytes, cur_offset)) {
                 return false;
             }
+            cur_offset += (int64_t)staged_bytes;
             staged_bytes = 0;
             staged_count = 0;
         }
@@ -492,11 +560,14 @@ bool wal_checkpoint(Wal *wal, int db_fd) {
     }
 
     if (wal->index_count > 0) {
+        const size_t frame_stride = sizeof(WalFrameHeader) + PAGE_SIZE;
         WalIndexEntry *sorted = (WalIndexEntry *)malloc(sizeof(WalIndexEntry) * wal->index_count);
-        uint8_t *page_buf = (uint8_t *)malloc(PAGE_SIZE);
-        if (!sorted || !page_buf) {
+        uint8_t *db_stage = (uint8_t *)malloc((size_t)WAL_CKPT_COALESCE_PAGES * PAGE_SIZE);
+        uint8_t *wal_raw_stage = (uint8_t *)malloc((size_t)WAL_CKPT_COALESCE_PAGES * frame_stride);
+        if (!sorted || !db_stage || !wal_raw_stage) {
             free(sorted);
-            free(page_buf);
+            free(db_stage);
+            free(wal_raw_stage);
             return false;
         }
 
@@ -504,37 +575,81 @@ bool wal_checkpoint(Wal *wal, int db_fd) {
         uint32_t n = 0;
         for (uint32_t i = 0; i < wal->index_capacity && n < wal->index_count; i++) {
             const WalIndexEntry *entry = &wal->index_table[i];
-            if (entry->page_id != UINT32_MAX && entry->frame_id != UINT32_MAX) {
+            if (entry->page_id != INVALID_PAGE_ID && entry->frame_id != INVALID_PAGE_ID) {
                 sorted[n++] = *entry;
             }
         }
 
-        /* 2. Sắp xếp tăng dần theo page_id để ghi tuần tự vào file .db */
+        /* 2. Sắp xếp tăng dần theo page_id để phát hiện các dải trang liền kề */
         qsort(sorted, n, sizeof(WalIndexEntry), cmp_wal_entry_by_page_id);
 
-        /* 3. Chép phiên bản mới nhất của từng trang từ .wal sang .db */
-        for (uint32_t i = 0; i < n; i++) {
-            if (!wal_read_frame(wal, sorted[i].frame_id, page_buf)) {
+        /* 3. Gom nhóm đọc từ .wal và ghi 1 lần pwrite cho mỗi cụm page_id liền kề */
+        uint32_t i = 0;
+        while (i < n) {
+            /* Tìm độ dài dải page_id liền kề trên .db (tối đa 64 trang) */
+            uint32_t run_len = 1;
+            while (i + run_len < n &&
+                   run_len < WAL_CKPT_COALESCE_PAGES &&
+                   sorted[i + run_len].page_id == sorted[i].page_id + run_len) {
+                run_len++;
+            }
+
+            /* Nạp dữ liệu của run_len trang từ .wal vào db_stage */
+            uint32_t j = 0;
+            while (j < run_len) {
+                /* Kiểm tra xem các frame_id tương ứng trong .wal có nằm liền nhau không */
+                uint32_t f_run = 1;
+                while (j + f_run < run_len &&
+                       sorted[i + j + f_run].frame_id == sorted[i + j].frame_id + f_run) {
+                    f_run++;
+                }
+
+                const int64_t wal_off = (int64_t)sizeof(WalFileHeader)
+                                      + (int64_t)sorted[i + j].frame_id * (int64_t)frame_stride;
+
+                if (f_run == 1) {
+                    /* Frame lẻ -> đọc thẳng 16 KB payload vào đúng vị trí trong db_stage */
+                    if (wal_pread(wal->fd, db_stage + (size_t)j * PAGE_SIZE, PAGE_SIZE,
+                                  wal_off + (int64_t)sizeof(WalFrameHeader)) != (ssize_t)PAGE_SIZE) {
+                        free(sorted);
+                        free(db_stage);
+                        free(wal_raw_stage);
+                        return false;
+                    }
+                } else {
+                    /* Nhiều frame liền nhau -> đọc 1 lần cả cụm raw rồi tách header ra */
+                    const size_t raw_bytes = (size_t)f_run * frame_stride;
+                    if (wal_pread(wal->fd, wal_raw_stage, raw_bytes, wal_off) != (ssize_t)raw_bytes) {
+                        free(sorted);
+                        free(db_stage);
+                        free(wal_raw_stage);
+                        return false;
+                    }
+                    for (uint32_t k = 0; k < f_run; k++) {
+                        memcpy(db_stage + (size_t)(j + k) * PAGE_SIZE,
+                               wal_raw_stage + (size_t)k * frame_stride + sizeof(WalFrameHeader),
+                               PAGE_SIZE);
+                    }
+                }
+                j += f_run;
+            }
+
+            /* Xuất 1 lần pwrite duy nhất cho cả dải run_len trang sang .db */
+            const int64_t db_offset = (int64_t)sorted[i].page_id * (int64_t)PAGE_SIZE;
+            const size_t write_bytes = (size_t)run_len * PAGE_SIZE;
+            if (!wal_pwrite(db_fd, db_stage, write_bytes, db_offset)) {
                 free(sorted);
-                free(page_buf);
+                free(db_stage);
+                free(wal_raw_stage);
                 return false;
             }
 
-            const int64_t db_offset = (int64_t)sorted[i].page_id * (int64_t)PAGE_SIZE;
-            if (wal_seek(db_fd, db_offset, SEEK_SET) < 0) {
-                free(sorted);
-                free(page_buf);
-                return false;
-            }
-            if (!write_all_bytes(db_fd, page_buf, PAGE_SIZE)) {
-                free(sorted);
-                free(page_buf);
-                return false;
-            }
+            i += run_len;
         }
 
         free(sorted);
-        free(page_buf);
+        free(db_stage);
+        free(wal_raw_stage);
     }
 
     /* 4. Đồng bộ file .db xuống ổ cứng TRƯỚC KHI reset file .wal */

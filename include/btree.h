@@ -31,22 +31,24 @@ typedef enum {
 #define PARENT_POINTER_OFFSET   (IS_ROOT_OFFSET + IS_ROOT_SIZE)
 #define COMMON_NODE_HEADER_SIZE (NODE_TYPE_SIZE + IS_ROOT_SIZE + PARENT_POINTER_SIZE)
 
-// Leaf Node Header Layout (8 bytes -> Total : 14 bytes, +2 bytes padding -> Keys start at 16)
-#define LEAF_NODE_NUM_CELLS_SIZE   sizeof(uint32_t)
-#define LEAF_NODE_NUM_CELLS_OFFSET COMMON_NODE_HEADER_SIZE
-#define LEAF_NODE_NEXT_LEAF_SIZE   sizeof(uint32_t)
-#define LEAF_NODE_NEXT_LEAF_OFFSET (LEAF_NODE_NUM_CELLS_OFFSET + LEAF_NODE_NUM_CELLS_SIZE)
-#define LEAF_NODE_HEADER_SIZE      (COMMON_NODE_HEADER_SIZE + LEAF_NODE_NUM_CELLS_SIZE + LEAF_NODE_NEXT_LEAF_SIZE)
+// Leaf Node Header Layout (12 bytes -> Total: 18 bytes, +2 bytes padding -> Keys start at 20)
+#define LEAF_NODE_NUM_CELLS_SIZE    sizeof(uint32_t)
+#define LEAF_NODE_NUM_CELLS_OFFSET  COMMON_NODE_HEADER_SIZE
+#define LEAF_NODE_NEXT_LEAF_SIZE    sizeof(uint32_t)
+#define LEAF_NODE_NEXT_LEAF_OFFSET  (LEAF_NODE_NUM_CELLS_OFFSET + LEAF_NODE_NUM_CELLS_SIZE)
+#define LEAF_NODE_DATA_START_SIZE   sizeof(uint16_t)
+#define LEAF_NODE_DATA_START_OFFSET (LEAF_NODE_NEXT_LEAF_OFFSET + LEAF_NODE_NEXT_LEAF_SIZE)
+#define LEAF_NODE_DEAD_BYTES_SIZE   sizeof(uint16_t)
+#define LEAF_NODE_DEAD_BYTES_OFFSET (LEAF_NODE_DATA_START_OFFSET + LEAF_NODE_DATA_START_SIZE)
+#define LEAF_NODE_HEADER_SIZE       (LEAF_NODE_DEAD_BYTES_OFFSET + LEAF_NODE_DEAD_BYTES_SIZE) // = 18
 
-// Leaf Node Body Layout (SoA: [16B Header+Pad] [Keys: 4B * 83] [Values: 192B * 83])
-#define LEAF_NODE_KEYS_OFFSET       16u
+// Slotted Leaf Node Body: [20B Header+Pad] [Keys: 4B*N] [Offsets: 2B*N] ... [Packed Values <--- 16384]
+#define LEAF_NODE_KEYS_OFFSET       20u
 #define LEAF_NODE_KEY_SIZE          sizeof(uint32_t)
-#define LEAF_NODE_VALUE_SIZE        (USERNAME_SIZE + EMAIL_SIZE)
-#define LEAF_NODE_SPACE_FOR_CELLS   (PAGE_SIZE - LEAF_NODE_KEYS_OFFSET)
-#define LEAF_NODE_MAX_CELLS         (LEAF_NODE_SPACE_FOR_CELLS / (LEAF_NODE_KEY_SIZE + LEAF_NODE_VALUE_SIZE))
-#define LEAF_NODE_VALUES_OFFSET     (LEAF_NODE_KEYS_OFFSET + LEAF_NODE_MAX_CELLS * LEAF_NODE_KEY_SIZE)
-#define LEAF_NODE_RIGHT_SPLIT_COUNT (LEAF_NODE_MAX_CELLS / 2)
-#define LEAF_NODE_LEFT_SPLIT_COUNT  ((LEAF_NODE_MAX_CELLS + 1) - LEAF_NODE_RIGHT_SPLIT_COUNT)
+#define LEAF_NODE_OFFSET_SIZE       sizeof(uint16_t)
+#define LEAF_NODE_SLOT_OVERHEAD     (LEAF_NODE_KEY_SIZE + LEAF_NODE_OFFSET_SIZE) // 6B/cell ở đầu trang
+#define LEAF_NODE_MAX_VALUE_SIZE    (2u + (USERNAME_SIZE - 1u) + (EMAIL_SIZE - 1u)) // 192B tối đa
+#define LEAF_NODE_MAX_CELLS         ((PAGE_SIZE - LEAF_NODE_KEYS_OFFSET) / (LEAF_NODE_SLOT_OVERHEAD + 2u))
 
 // Internal Node Header Layout (4 bytes -> Total = 10 bytes, +6 bytes padding -> Keys start at 16)
 #define INTERNAL_NODE_NUM_KEYS_SIZE      sizeof(uint32_t)
@@ -97,7 +99,7 @@ static inline uint32_t lower_bound_branchless(const uint32_t *keys, uint32_t n, 
 }
 
 // ============================================================================
-// Leaf Node Inline Accessors (SoA)
+// Leaf Node Inline Accessors (Slotted Page)
 // ============================================================================
 
 static inline uint32_t *leaf_node_num_cells(void *node) {
@@ -108,6 +110,14 @@ static inline uint32_t *leaf_node_next_leaf(void *node) {
     return (uint32_t *)((uint8_t *)node + LEAF_NODE_NEXT_LEAF_OFFSET);
 }
 
+static inline uint16_t *leaf_node_data_start(void *node) {
+    return (uint16_t *)((uint8_t *)node + LEAF_NODE_DATA_START_OFFSET);
+}
+
+static inline uint16_t *leaf_node_dead_bytes(void *node) {
+    return (uint16_t *)((uint8_t *)node + LEAF_NODE_DEAD_BYTES_OFFSET);
+}
+
 static inline uint32_t *leaf_node_keys(void *node) {
     return (uint32_t *)((uint8_t *)node + LEAF_NODE_KEYS_OFFSET);
 }
@@ -116,19 +126,69 @@ static inline uint32_t *leaf_node_key(void *node, uint32_t cell_num) {
     return leaf_node_keys(node) + cell_num;
 }
 
-static inline void *leaf_node_value(void *node, uint32_t cell_num) {
-    return (uint8_t *)node + LEAF_NODE_VALUES_OFFSET + (size_t)cell_num * LEAF_NODE_VALUE_SIZE;
+static inline uint16_t *leaf_node_offsets(void *node) {
+    return (uint16_t *)((uint8_t *)node + LEAF_NODE_KEYS_OFFSET +
+                        (size_t)(*leaf_node_num_cells(node)) * LEAF_NODE_KEY_SIZE);
 }
 
-static inline void serialize_leaf_value(const Row *restrict src, void *restrict dest) {
-    memcpy((uint8_t *)dest, src->username, USERNAME_SIZE);
-    memcpy((uint8_t *)dest + USERNAME_SIZE, src->email, EMAIL_SIZE);
+static inline uint32_t leaf_node_contiguous_free(void *node) {
+    uint32_t front_end = LEAF_NODE_KEYS_OFFSET + (*leaf_node_num_cells(node)) * LEAF_NODE_SLOT_OVERHEAD;
+    uint32_t data_start = *leaf_node_data_start(node);
+    return (data_start > front_end) ? (data_start - front_end) : 0;
+}
+
+static inline void *leaf_node_value(void *node, uint32_t cell_num) {
+    uint16_t off = leaf_node_offsets(node)[cell_num];
+    return (uint8_t *)node + off;
+}
+
+static inline uint8_t bounded_str_len(const char *s, size_t max_len) {
+    const char *end = (const char *)memchr(s, '\0', max_len);
+    return end ? (uint8_t)(end - s) : (uint8_t)max_len;
+}
+
+static inline uint16_t packed_leaf_value_size(const Row *restrict src) {
+    uint8_t ulen = bounded_str_len(src->username, USERNAME_SIZE - 1);
+    uint8_t elen = bounded_str_len(src->email, EMAIL_SIZE - 1);
+    return (uint16_t)(2u + ulen + elen);
+}
+
+static inline uint16_t leaf_packed_payload_len(const void *packed) {
+    const uint8_t *p = (const uint8_t *)packed;
+    return (uint16_t)(2u + p[0] + p[1]);
+}
+
+/* Ghi trực tiếp khi đã biết sẵn ulen và elen — không quét lại chuỗi */
+static inline void serialize_leaf_raw(const Row *restrict src, uint8_t ulen, uint8_t elen, void *restrict dest) {
+    uint8_t *dst = (uint8_t *)dest;
+    dst[0] = ulen;
+    dst[1] = elen;
+    memcpy(dst + 2, src->username, ulen);
+    memcpy(dst + 2 + ulen, src->email, elen);
+}
+
+static inline uint16_t serialize_leaf_value(const Row *restrict src, void *restrict dest) {
+    uint8_t ulen = bounded_str_len(src->username, USERNAME_SIZE - 1);
+    uint8_t elen = bounded_str_len(src->email, EMAIL_SIZE - 1);
+    uint8_t *dst = (uint8_t *)dest;
+    dst[0] = ulen;
+    dst[1] = elen;
+    memcpy(dst + 2, src->username, ulen);
+    memcpy(dst + 2 + ulen, src->email, elen);
+    return (uint16_t)(2u + ulen + elen);
 }
 
 static inline void deserialize_leaf_value(uint32_t id, const void *restrict src, Row *restrict dest) {
+    const uint8_t *p = (const uint8_t *)src;
+    uint8_t ulen = p[0];
+    uint8_t elen = p[1];
+    if (ulen >= USERNAME_SIZE) ulen = USERNAME_SIZE - 1;
+    if (elen >= EMAIL_SIZE) elen = EMAIL_SIZE - 1;
     dest->id = id;
-    memcpy(dest->username, (const uint8_t *)src, USERNAME_SIZE);
-    memcpy(dest->email, (const uint8_t *)src + USERNAME_SIZE, EMAIL_SIZE);
+    memcpy(dest->username, p + 2, ulen);
+    dest->username[ulen] = '\0';
+    memcpy(dest->email, p + 2 + ulen, elen);
+    dest->email[elen] = '\0';
 }
 
 // ============================================================================
@@ -161,6 +221,7 @@ static inline uint32_t *internal_node_child(void *node, uint32_t child_num) {
 
 uint32_t get_node_max_key(Table *table, void *node);
 void initialize_leaf_node(void *node);
+void leaf_node_compact(void *node);
 void create_new_root(Table *table, uint32_t right_child_page_num);
 
 bool leaf_node_find(Table *table, uint32_t page_num, uint32_t key, Cursor *cursor);

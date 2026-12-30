@@ -1,6 +1,6 @@
 CC = gcc
 SANITIZE = 
-CFLAGS = -Wall -Wextra -std=c11 -g -O1 -Iinclude $(SANITIZE)
+CFLAGS = -Wall -Wextra -std=c11 -g -O3 -march=native -Iinclude $(SANITIZE)
 LDFLAGS = 
 TARGET = ct
 

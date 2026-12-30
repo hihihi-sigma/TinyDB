@@ -46,7 +46,7 @@
     .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 18px; }
     .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
     .kpi .k-label { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-    .kpi .k-val { font-size: 1.25rem; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .kpi .k-val { font-size: 1.22rem; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
     .kpi .k-sub { font-size: 0.77rem; color: var(--muted); margin-top: 4px; }
 
     .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(560px, 1fr)); gap: 18px; margin-bottom: 20px; }
@@ -55,14 +55,40 @@
 
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 18px; }
     .dual-grid .card { margin-bottom: 0; }
-    .card h2 { margin: 0 0 4px; font-size: 1rem; display: flex; align-items: center; gap: 8px; }
+    .card h2 { margin: 0 0 4px; font-size: 1rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .card h3 { margin: 0 0 8px; font-size: 0.9rem; }
     .badge { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; font-weight: 600; }
     .badge-a { background: rgba(56,189,248,0.18); color: var(--runa); }
     .badge-b { background: rgba(52,211,153,0.18); color: var(--runb); }
     .card .desc { margin: 0 0 12px; font-size: 0.8rem; color: var(--muted); }
 
+    .bd-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .pill-group { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill-btn {
+      background: var(--panel); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 999px; padding: 5px 12px; font-size: 0.78rem; font-weight: 600; cursor: pointer;
+    }
+    .pill-btn:hover { border-color: var(--runa); color: var(--text); }
+    .pill-btn.active { background: rgba(56,189,248,0.18); border-color: var(--runa); color: var(--runa); }
+
+    .bd-grid { display: grid; grid-template-columns: 1fr 1.1fr; gap: 16px; align-items: stretch; }
+    @media (max-width: 1120px) { .bd-grid { grid-template-columns: 1fr; } }
+    .sub-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; }
+    .sub-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .chart-holder { position: relative; flex: 1; min-height: 430px; }
+
+    .pct-wrap { display: inline-flex; align-items: center; gap: 7px; justify-content: flex-end; }
+    .pct-track { width: 52px; height: 6px; background: #0f172a; border-radius: 999px; overflow: hidden; }
+    .pct-fill { height: 100%; border-radius: 999px; }
+
+    tfoot tr.total-row td {
+      border-top: 2px solid var(--border); border-bottom: none;
+      background: rgba(56,189,248,0.1); font-weight: 700; color: var(--text);
+      padding-top: 9px; padding-bottom: 9px;
+    }
+
     table { width: 100%; border-collapse: collapse; font-size: 0.79rem; }
-    th, td { padding: 7px 7px; border-bottom: 1px solid var(--border); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
     th:nth-child(1), td:nth-child(1), th:nth-child(2), td:nth-child(2) { text-align: left; }
     th { color: var(--muted); font-weight: 600; }
     .sep-left { border-left: 1px solid var(--border); }
@@ -124,20 +150,7 @@
 
     <div class="kpi-grid" id="kpiGrid"></div>
 
-    <div class="charts-grid">
-      <div class="card">
-        <h2>Trung bình mỗi query (ns / op — Log Scale)</h2>
-        <p class="desc">Xanh dương: Run A (B+Tree) · Xanh lá: Run B (B+Tree) · Hồng: Linear (nếu bật).</p>
-        <canvas id="avgChart" height="220"></canvas>
-      </div>
-      <div class="card">
-        <h2>Tổng thời gian batch (ms — Log Scale)</h2>
-        <p class="desc">So sánh tổng thời gian thực thi qua 1e4 – 1e7.</p>
-        <canvas id="totalChart" height="220"></canvas>
-      </div>
-    </div>
-
-    <!-- Bảng đối chiếu trực tiếp B+Tree: Thời gian + Toàn bộ Stats -->
+    <!-- 1. BẢNG ĐỐI CHIẾU TRỰC TIẾP 2 RUN LÊN ĐẦU -->
     <div class="card hidden" id="compareCard">
       <h2>Đối chiếu trực tiếp B+Tree: <span id="cmpTitle"></span></h2>
       <p class="desc">So sánh đồng thời thời gian (ns/op, ms) và I/O stats (reads, writes, seeks, allocs, gets, gets/op). Màu xanh = Run A tốt hơn / ít tốn I/O hơn Run B.</p>
@@ -161,7 +174,21 @@
       </div>
     </div>
 
-    <!-- Bảng đầy đủ từng Run (đặt song song khi so sánh) -->
+    <!-- 2. BIỂU ĐỒ TĂNG TRƯỞNG THEO SCALE -->
+    <div class="charts-grid">
+      <div class="card">
+        <h2>Trung bình mỗi query (ns / op — Log Scale)</h2>
+        <p class="desc">Xanh dương: Run A (B+Tree) · Xanh lá: Run B (B+Tree) · Hồng: Linear (nếu bật).</p>
+        <canvas id="avgChart" height="220"></canvas>
+      </div>
+      <div class="card">
+        <h2>Tổng thời gian batch (ms — Log Scale)</h2>
+        <p class="desc">So sánh tổng thời gian thực thi qua 1e4 – 1e7.</p>
+        <canvas id="totalChart" height="220"></canvas>
+      </div>
+    </div>
+
+    <!-- 3. BẢNG CHI TIẾT TỪNG RUN -->
     <div class="dual-grid" id="tablesGrid">
       <div class="card" id="cardA">
         <h2>Chi tiết — <span class="badge badge-a" id="badgeA">Run A</span></h2>
@@ -185,24 +212,70 @@
         </div>
       </div>
     </div>
+
+    <!-- 4. PHÂN TÍCH TỔNG THỜI GIAN & TỶ TRỌNG (%) TỪNG QUERY Ở DƯỚI CÙNG -->
+    <div class="card" id="breakdownCard">
+      <div class="bd-head">
+        <div>
+          <h2>Tổng thời gian &amp; Tỷ trọng (%) từng Query</h2>
+          <p class="desc" style="margin-bottom:0;">Chọn mốc bên dưới để xem từng query mất bao nhiêu thời gian (<code>ms</code> / <code>s</code>), chiếm bao nhiêu <code>%</code> và tổng ở cuối bảng.</p>
+        </div>
+        <div class="pill-group" id="bdScalePills"></div>
+      </div>
+
+      <div class="kpi-grid" id="bdKpiGrid" style="margin-bottom:14px;"></div>
+
+      <div class="bd-grid">
+        <div class="sub-panel">
+          <div class="sub-head">
+            <h3 id="bdChartTitle" style="margin:0;">Biểu đồ xếp hạng từng Query</h3>
+            <label class="toggle" style="padding:3px 8px;font-size:0.74rem;"><input type="checkbox" id="bdLogToggle" /> Log scale</label>
+          </div>
+          <div class="chart-holder">
+            <canvas id="bdChart"></canvas>
+          </div>
+        </div>
+
+        <div class="sub-panel" style="overflow-x:auto;">
+          <div class="sub-head">
+            <h3 id="bdTableTitle" style="margin:0;">Thời gian từng Query</h3>
+            <span style="font-size:0.75rem;color:var(--muted);" id="bdTableSub"></span>
+          </div>
+          <table id="bdDetailTable">
+            <thead></thead>
+            <tbody></tbody>
+            <tfoot></tfoot>
+          </table>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script>
     const SCALES = ["10000", "100000", "1000000", "10000000"];
+    const SCALE_SHORT = { "ALL": "Tất cả (1e4–1e7)", "10000": "1e4", "100000": "1e5", "1000000": "1e6", "10000000": "1e7" };
+    const SCALE_NAMES = { "ALL": "Tất cả (1e4 – 1e7)", "10000": "1e4 (10,000)", "100000": "1e5 (100,000)", "1000000": "1e6 (1,000,000)", "10000000": "1e7 (10,000,000)" };
     const METRICS = [
       "insert", "rand_insert", "close_flush", "insert_total",
       "cold_select_eq", "select_eq", "rand_select_eq",
       "select_gt", "select_lt", "select_range",
       "update_eq", "rand_update_eq", "delete_eq", "rand_delete_eq"
     ];
+    const METRIC_COLORS = {
+      rand_insert: "#fb7185", insert_total: "#f43f5e", insert: "#f97316", close_flush: "#fbbf24",
+      select_gt: "#38bdf8", select_lt: "#0ea5e9", select_range: "#6366f1",
+      rand_select_eq: "#818cf8", cold_select_eq: "#22d3ee", select_eq: "#2dd4bf",
+      rand_delete_eq: "#e879f9", delete_eq: "#c084fc", rand_update_eq: "#34d399", update_eq: "#4ade80"
+    };
     const LABELS_STORAGE_KEY = "tinydb_run_labels";
     const DELETED_STORAGE_KEY = "tinydb_deleted_runs";
 
     let runs = [];
     let selectedA = "";
     let selectedB = "";
+    let bdScale = "ALL";
     let lastRaw = "";
-    let avgChart = null, totalChart = null;
+    let avgChart = null, totalChart = null, bdChart = null;
 
     function getSavedLabels() {
       try { return JSON.parse(localStorage.getItem(LABELS_STORAGE_KEY) || "{}"); }
@@ -250,6 +323,255 @@
     function runHasLinear(run) {
       if (!run?.data) return false;
       return Object.values(run.data).some(s => s && s.linear && Object.keys(s.linear).length > 0);
+    }
+
+    function fmtReadableTime(ms) {
+      if (ms == null || isNaN(ms)) return "-";
+      if (ms < 1000) return `${ms.toFixed(2)} ms`;
+      const sec = ms / 1000;
+      if (sec < 60) return `${sec.toFixed(2)} s`;
+      const m = Math.floor(sec / 60);
+      return `${sec.toFixed(2)} s (${m}p ${(sec % 60).toFixed(1)}s)`;
+    }
+
+    function fmtShortTime(ms) {
+      if (ms == null || isNaN(ms)) return "-";
+      if (ms < 1000) return `${ms.toFixed(2)} ms`;
+      const sec = ms / 1000;
+      if (sec < 60) return `${sec.toFixed(2)} s`;
+      const m = Math.floor(sec / 60);
+      return `${m}p ${(sec % 60).toFixed(1)}s`;
+    }
+
+    function calcBreakdown(run, scaleKey) {
+      if (!run) return { totalMs: 0, rows: [] };
+      const targetScales = scaleKey === "ALL" ? SCALES : [scaleKey];
+      let totalMs = 0;
+      const rows = METRICS.map(m => {
+        let sumMs = 0, sumOps = 0, has = false;
+        for (const s of targetScales) {
+          const e = getEntry(run, "btree", s, m);
+          if (e && typeof e.total_ms === "number") {
+            sumMs += e.total_ms;
+            sumOps += (e.k_ops || 0);
+            has = true;
+          }
+        }
+        if (has) totalMs += sumMs;
+        return {
+          metric: m,
+          color: METRIC_COLORS[m] || "#38bdf8",
+          totalMs: has ? sumMs : 0,
+          has,
+          ops: sumOps,
+          avgNs: sumOps > 0 ? (sumMs * 1e6) / sumOps : null
+        };
+      });
+      rows.forEach(r => { r.pct = totalMs > 0 ? (r.totalMs / totalMs) * 100 : 0; });
+      return { totalMs, rows };
+    }
+
+    function renderBreakdownPills(grandA) {
+      const container = document.getElementById("bdScalePills");
+      const keys = ["ALL", ...SCALES];
+      container.innerHTML = keys.map(sk => {
+        const info = calcBreakdown(getRun(selectedA), sk);
+        const share = (grandA.totalMs > 0 && sk !== "ALL") ? ` (${(info.totalMs / grandA.totalMs * 100).toFixed(1)}%)` : "";
+        const act = sk === bdScale ? "active" : "";
+        return `<button type="button" class="pill-btn ${act}" data-scale="${sk}">${SCALE_SHORT[sk]}${share}</button>`;
+      }).join("");
+
+      container.querySelectorAll(".pill-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          bdScale = btn.dataset.scale;
+          renderBreakdown();
+        });
+      });
+    }
+
+    function renderBreakdown() {
+      const rA = getRun(selectedA);
+      const rB = getRun(selectedB);
+      const scopeLabel = SCALE_NAMES[bdScale] || bdScale;
+
+      const grandA = calcBreakdown(rA, "ALL");
+      const curA = calcBreakdown(rA, bdScale);
+      const curB = calcBreakdown(rB, bdScale);
+
+      renderBreakdownPills(grandA);
+
+      const mapB = new Map(curB.rows.map(x => [x.metric, x]));
+      const ranked = [...curA.rows]
+        .filter(x => x.has || (rB && mapB.get(x.metric)?.has))
+        .sort((x, y) => y.totalMs - x.totalMs);
+
+      const top1 = ranked[0] || null;
+      const top2 = ranked[1] || null;
+      const scopePctOfGrand = (grandA.totalMs > 0 && bdScale !== "ALL") ? (curA.totalMs / grandA.totalMs) * 100 : 100;
+
+      // 4 KPI Cards
+      let fourthKpi = `
+        <div class="kpi"><div class="k-label">Tổng cả Benchmark (1e4–1e7)</div>
+          <div class="k-val" style="color:var(--runa)">${fmtShortTime(grandA.totalMs)}</div>
+          <div class="k-sub">${grandA.totalMs.toLocaleString("en-US", { maximumFractionDigits: 2 })} ms</div></div>`;
+      if (rB && curA.totalMs > 0 && curB.totalMs > 0) {
+        const ratio = curB.totalMs / curA.totalMs;
+        const diff = curA.totalMs - curB.totalMs;
+        const faster = ratio >= 1;
+        fourthKpi = `
+          <div class="kpi"><div class="k-label">Tổng Run B &amp; So sánh (B/A)</div>
+            <div class="k-val ${faster ? "good" : "bad"}">${fmtShortTime(curB.totalMs)} (${ratio.toFixed(2)}x)</div>
+            <div class="k-sub">${faster ? "Run A nhanh hơn" : "Run A chậm hơn"} ${fmtShortTime(Math.abs(diff))}</div></div>`;
+      }
+
+      document.getElementById("bdKpiGrid").innerHTML = `
+        <div class="kpi"><div class="k-label">Tổng thời gian — ${scopeLabel}</div>
+          <div class="k-val" style="color:var(--runa)">${fmtShortTime(curA.totalMs)}</div>
+          <div class="k-sub">${curA.totalMs.toLocaleString("en-US", { maximumFractionDigits: 2 })} ms · Chiếm <strong>${scopePctOfGrand.toFixed(2)}%</strong> cả bench</div></div>
+        <div class="kpi"><div class="k-label">Query chậm nhất (#1)</div>
+          <div class="k-val" style="color:var(--bad)">${top1 ? top1.metric : "-"}</div>
+          <div class="k-sub">${top1 ? `${fmtShortTime(top1.totalMs)} · Chiếm <strong>${top1.pct.toFixed(2)}%</strong> mốc này` : "-"}</div></div>
+        <div class="kpi"><div class="k-label">Query đứng thứ 2 (#2)</div>
+          <div class="k-val" style="color:var(--warn)">${top2 ? top2.metric : "-"}</div>
+          <div class="k-sub">${top2 ? `${fmtShortTime(top2.totalMs)} · Chiếm <strong>${top2.pct.toFixed(2)}%</strong> mốc này` : "-"}</div></div>
+        ${fourthKpi}
+      `;
+
+      // Left: Horizontal Ranking Chart
+      document.getElementById("bdChartTitle").textContent = `Xếp hạng thời gian — ${scopeLabel}`;
+      const useLog = document.getElementById("bdLogToggle").checked;
+      const datasets = [{
+        label: `${rA?.label || "Run A"} (ms)`,
+        data: ranked.map(x => x.totalMs > 0 ? Number(x.totalMs.toFixed(3)) : null),
+        backgroundColor: ranked.map(x => x.color),
+        borderRadius: 4
+      }];
+      if (rB) {
+        datasets.push({
+          label: `${rB.label} (ms)`,
+          data: ranked.map(x => {
+            const b = mapB.get(x.metric);
+            return (b && b.totalMs > 0) ? Number(b.totalMs.toFixed(3)) : null;
+          }),
+          backgroundColor: "rgba(52,211,153,0.45)",
+          borderColor: "#34d399",
+          borderWidth: 1,
+          borderRadius: 4
+        });
+      }
+      if (bdChart) bdChart.destroy();
+      bdChart = new Chart(document.getElementById("bdChart"), {
+        type: "bar",
+        data: { labels: ranked.map(x => x.metric), datasets },
+        options: {
+          indexAxis: "y",
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            x: { type: useLog ? "logarithmic" : "linear", ticks: { color: "#94a3b8" }, grid: { color: "#334155" } },
+            y: { ticks: { color: "#f8fafc", font: { size: 11 } }, grid: { color: "rgba(51,65,85,0.4)" } }
+          },
+          plugins: {
+            legend: { display: Boolean(rB), labels: { color: "#f8fafc" } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => {
+                  const v = ctx.parsed.x;
+                  if (v == null) return "";
+                  const tot = ctx.datasetIndex === 0 ? curA.totalMs : curB.totalMs;
+                  const pct = tot > 0 ? (v / tot * 100).toFixed(2) : "0.00";
+                  return ` ${ctx.dataset.label}: ${fmtReadableTime(v)} (${pct}%)`;
+                }
+              }
+            }
+          }
+        }
+      });
+
+      // Right: Per-Query Time Table with Total Row at Bottom
+      document.getElementById("bdTableTitle").textContent = `Thời gian từng Query — ${scopeLabel}`;
+      document.getElementById("bdTableSub").textContent = rB ? `${rA?.label || "A"} vs ${rB.label}` : (rA?.label || "Run A");
+
+      const dHead = document.querySelector("#bdDetailTable thead");
+      const dBody = document.querySelector("#bdDetailTable tbody");
+      const dFoot = document.querySelector("#bdDetailTable tfoot");
+
+      dHead.innerHTML = rB
+        ? `<tr>
+            <th>#</th>
+            <th>Query</th>
+            <th class="sep-left">Thời gian A</th>
+            <th>% (A)</th>
+            <th class="sep-left">Thời gian B</th>
+            <th>% (B)</th>
+            <th>Tốc độ (B/A)</th>
+           </tr>`
+        : `<tr>
+            <th>#</th>
+            <th>Query</th>
+            <th class="sep-left">Thời gian</th>
+            <th>Tỷ trọng (%)</th>
+            <th class="sep-left">TB / op</th>
+           </tr>`;
+
+      dBody.innerHTML = ranked.map((it, idx) => {
+        const bar = `<span class="pct-wrap"><strong>${it.pct.toFixed(2)}%</strong><span class="pct-track"><span class="pct-fill" style="width:${Math.min(it.pct, 100)}%;background:${it.color};"></span></span></span>`;
+        if (rB) {
+          const b = mapB.get(it.metric);
+          const bMs = b?.has ? b.totalMs : null;
+          let sp = "-", cls = "";
+          if (it.has && bMs != null && it.totalMs > 0) {
+            const r = bMs / it.totalMs;
+            sp = `${r.toFixed(2)}x`;
+            cls = r >= 1 ? "good" : "bad";
+          }
+          return `<tr>
+            <td>${idx + 1}</td>
+            <td><code>${it.metric}</code></td>
+            <td class="sep-left">${it.has ? fmtReadableTime(it.totalMs) : "-"}</td>
+            <td>${bar}</td>
+            <td class="sep-left">${bMs != null ? fmtReadableTime(bMs) : "-"}</td>
+            <td>${b?.has ? b.pct.toFixed(2) + "%" : "-"}</td>
+            <td class="${cls}">${sp}</td>
+          </tr>`;
+        }
+        return `<tr>
+          <td>${idx + 1}</td>
+          <td><code>${it.metric}</code></td>
+          <td class="sep-left">${fmtReadableTime(it.totalMs)}</td>
+          <td>${bar}</td>
+          <td class="sep-left">${it.avgNs != null ? it.avgNs.toFixed(1) + " ns" : "-"}</td>
+        </tr>`;
+      }).join("");
+
+      // Total row at the bottom of the right table
+      if (ranked.length === 0) {
+        dFoot.innerHTML = "";
+      } else if (rB) {
+        let totSp = "-", totCls = "";
+        if (curA.totalMs > 0 && curB.totalMs > 0) {
+          const r = curB.totalMs / curA.totalMs;
+          totSp = `${r.toFixed(2)}x`;
+          totCls = r >= 1 ? "good" : "bad";
+        }
+        dFoot.innerHTML = `<tr class="total-row">
+          <td></td>
+          <td>Tổng (${scopeLabel})</td>
+          <td class="sep-left">${fmtReadableTime(curA.totalMs)}</td>
+          <td>100.00%</td>
+          <td class="sep-left">${fmtReadableTime(curB.totalMs)}</td>
+          <td>${curB.totalMs > 0 ? "100.00%" : "-"}</td>
+          <td class="${totCls}">${totSp}</td>
+        </tr>`;
+      } else {
+        dFoot.innerHTML = `<tr class="total-row">
+          <td></td>
+          <td>Tổng (${scopeLabel})</td>
+          <td class="sep-left">${fmtReadableTime(curA.totalMs)}</td>
+          <td>100.00%</td>
+          <td class="sep-left">-</td>
+        </tr>`;
+      }
     }
 
     function renderRunControls() {
@@ -524,8 +846,9 @@
     function renderAll() {
       renderRunControls();
       renderKPIs();
-      renderCharts();
       renderAllTables();
+      renderCharts();
+      renderBreakdown();
     }
 
     async function pollFiles(force = false) {
@@ -546,6 +869,8 @@
         }
       } catch (_) {}
     }
+
+    document.getElementById("bdLogToggle").addEventListener("change", renderBreakdown);
 
     document.getElementById("runASelect").addEventListener("change", (e) => {
       selectedA = e.target.value;
