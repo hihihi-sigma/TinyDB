@@ -4,12 +4,14 @@ import csv
 import json
 import os
 import subprocess
-import sys
 from datetime import datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
-# python benchmark/run_bench.py --mode btree --label ""
+# Chạy cả 2 phần bằng 1 lệnh duy nhất:
+#   python benchmark/run_bench.py --mode btree --label "ZeroCopy + Tx/OLTP"
+# - Lượt 1: Chạy 14 metric cơ bản (Mục 1-5) qua 1e4..1e7 -> Tab 1 (Benchmark Cơ bản)
+# - Lượt 2: Chạy Begin-Commit & Rollback (Mục 6+) qua 1e4..1e6 -> Tab 2 (Begin-Commit & Rollback)
 
 BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.abspath(os.path.join(BENCH_DIR, ".."))
@@ -17,6 +19,7 @@ INC_DIR = os.path.join(ROOT_DIR, "include")
 BUILD_DIR = os.path.join(ROOT_DIR, "build")
 
 SCALES = [10_000, 100_000, 1_000_000, 10_000_000]
+SYNC_SCALES = [10_000, 100_000, 1_000_000, 10_000_000]
 ENGINE_SRCS = [
     "src/table.c",
     "src/btree.c",
@@ -53,9 +56,24 @@ def _to_int(val: str | None) -> int | None:
     return None if (val is None or val == "") else int(float(val))
 
 
-def run_one_scale(bin_path: str, mode_fallback: str, n: int, k: int, csv_path: str) -> tuple[str, dict[str, dict]]:
-    print(f"[RUN] {bin_path} | N={n:,} | K={k:,}")
-    subprocess.run([bin_path, str(n), str(k), csv_path], cwd=ROOT_DIR, check=True)
+def run_one_scale(
+    bin_path: str,
+    mode_fallback: str,
+    n: int,
+    k: int,
+    csv_path: str,
+    run_mode: int = 2,
+    wal_sync: str = "0",
+) -> tuple[str, dict[str, dict]]:
+    part_tag = {0: "Core+BCR", 1: "BCR", 2: "Core"}.get(run_mode, "Core")
+    print(f"[RUN] {os.path.basename(bin_path)} | {part_tag} | N={n:,} | K={k:,}")
+    env = os.environ.copy()
+    env["TINYDB_WAL_SYNC"] = wal_sync
+    cmd = [bin_path, str(n), str(k), csv_path]
+    if mode_fallback == "btree":
+        cmd.append(str(run_mode))
+
+    subprocess.run(cmd, cwd=ROOT_DIR, env=env, check=True)
     mode_name = mode_fallback
     metrics: dict[str, dict] = {}
     with open(csv_path, "r", newline="", encoding="utf-8") as f:
@@ -100,7 +118,6 @@ def load_or_migrate_json(path: str, scales: list[int]) -> dict:
             raw = json.load(f)
         if isinstance(raw, dict) and isinstance(raw.get("runs"), list):
             return raw
-        # Tự động chuyển định dạng cũ (1 lần chạy) thành Run 1
         if isinstance(raw, dict) and isinstance(raw.get("data"), dict):
             return {
                 "updated_at": raw.get("updated_at", now_iso),
@@ -109,6 +126,7 @@ def load_or_migrate_json(path: str, scales: list[int]) -> dict:
                     {
                         "id": "run_1",
                         "label": "Run 1 (Previous)",
+                        "bench_type": "core",
                         "created_at": raw.get("updated_at", now_iso),
                         "data": raw["data"],
                     }
@@ -129,8 +147,10 @@ def next_run_number(runs: list[dict]) -> int:
     max_num = 0
     for r in runs:
         rid = str(r.get("id", ""))
-        if rid.startswith("run_") and rid[4:].isdigit():
-            max_num = max(max_num, int(rid[4:]))
+        if rid.startswith("run_"):
+            num_part = rid[4:].split("_")[0]
+            if num_part.isdigit():
+                max_num = max(max_num, int(num_part))
     return max_num + 1
 
 
@@ -170,22 +190,65 @@ def serve_dashboard(json_path: str, port: int) -> None:
             self.send_response(404)
             self.end_headers()
 
+        def do_DELETE(self):
+            if self.path.startswith("/api/runs/"):
+                run_id = unquote(self.path[len("/api/runs/"):].split("?")[0])
+                payload = load_or_migrate_json(json_path, SCALES)
+                before = len(payload["runs"])
+                payload["runs"] = [r for r in payload["runs"] if r.get("id") != run_id]
+                if len(payload["runs"]) < before:
+                    payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+                    write_json_atomic(json_path, payload)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"ok": True, "deleted": run_id}).encode())
+                    return
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
     print(f"[SERVE] Mở trình duyệt tại: http://localhost:{port}/bench.html")
     ThreadingHTTPServer(("127.0.0.1", port), BenchHandler).serve_forever()
+
+
+def print_tx_summary(tx_run: dict | None) -> None:
+    if not tx_run:
+        return
+    tx_metrics = ("tx_batch_insert", "tx_oltp_mixed", "rollback_in_ram", "rollback_wal_spill")
+    print("\n================ TỔNG HỢP PHẦN 2: BEGIN-COMMIT & ROLLBACK ================")
+    for scale_str in sorted(tx_run.get("data", {}).keys(), key=lambda x: int(x)):
+        b1 = tx_run["data"].get(scale_str, {}).get("btree", {})
+        if not any(m in b1 for m in tx_metrics):
+            continue
+        print(f"Scale N = {int(scale_str):,}:")
+        for m in tx_metrics:
+            if m not in b1:
+                continue
+            ms1 = b1[m]["total_ms"]
+            us1 = b1[m]["avg_us_per_op"]
+            print(f"  - {m:<20}: {ms1:8.2f} ms ({us1:8.2f} us/op)")
+    print("===========================================================================\n")
 
 
 def main() -> None:
     os.makedirs(BUILD_DIR, exist_ok=True)
     default_out = os.path.join(BENCH_DIR, "btree_linear_results.json")
 
-    parser = argparse.ArgumentParser(description="Chạy benchmark nhiều lần và lưu lịch sử")
+    parser = argparse.ArgumentParser(description="Chạy benchmark 2 phần (Phần 1 Cơ bản + Phần 2 Begin-Commit-Rollback)")
     parser.add_argument("--mode", choices=["btree", "linear", "all"])
     parser.add_argument("--scales", nargs="+", type=int, default=SCALES)
+    parser.add_argument("--sync-scales", nargs="+", type=int, default=SYNC_SCALES,
+                        help="Các mốc chạy Phần 2 Begin-Commit-Rollback (mặc định: 10000 100000 1000000)")
+    parser.add_argument("--no-sync-pass", action="store_true",
+                        help="Bỏ qua lượt chạy Phần 2 (Begin-Commit-Rollback)")
     parser.add_argument("--k", type=int, default=500)
     parser.add_argument("--k-1e7", type=int, default=500)
-    parser.add_argument("--label", default="", help="Tên gợi nhớ cho lần chạy này (vd: 'Buffer Pool + Random')")
+    parser.add_argument("--label", default="", help="Tên gợi nhớ cho lần chạy này (vd: 'ZeroCopy + Tx')")
     parser.add_argument("--run-id", default="", help="Ghi tiếp vào run_id có sẵn thay vì tạo run mới")
-    parser.add_argument("--serve", action="store_true", help="Mở web server cho bench.html (hỗ trợ nút Xóa Run)")
+    parser.add_argument("--serve", action="store_true", help="Mở web server cho bench.html")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--cc", default="gcc")
     parser.add_argument("--cflags", nargs="*", default=["-O2", "-Wall", "-Wextra", f"-I{INC_DIR}", "-DTINYDB_STATS"])
@@ -203,6 +266,9 @@ def main() -> None:
         parser.error("Cần truyền --mode (btree|linear|all) hoặc --serve")
 
     result = load_or_migrate_json(out_path, args.scales)
+    modes = ["btree", "linear"] if args.mode == "all" else [args.mode]
+    run_tx_pass = ("btree" in modes) and (not args.no_sync_pass) and len(args.sync_scales) > 0
+
     target_run = None
     if args.run_id:
         for r in result["runs"]:
@@ -210,34 +276,66 @@ def main() -> None:
                 target_run = r
                 break
 
+    base_label = args.label.strip()
     if target_run is None:
         num = next_run_number(result["runs"])
         rid = args.run_id or f"run_{num}"
-        label = args.label.strip() or f"Run {num}"
+        label_main = base_label if base_label else f"Run {num}"
         target_run = {
             "id": rid,
-            "label": label,
+            "label": label_main,
+            "bench_type": "core",
             "created_at": datetime.now(timezone.utc).isoformat(),
             "data": {},
         }
         result["runs"].append(target_run)
 
-    modes = ["btree", "linear"] if args.mode == "all" else [args.mode]
     ext = ".exe" if os.name == "nt" else ""
+    btree_bin_path = ""
 
+    # LƯỢT 1: Chạy Phần 1 (14 metric cơ bản) với TINYDB_WAL_SYNC=0 -> Tab 1 trên bench.html
     for m in modes:
         bench_src = os.path.join("benchmark", f"bench_{m}.c")
         bin_path = os.path.join(BUILD_DIR, f"bench_{m}{ext}")
         build_bin(args.cc, args.cflags, bench_src, args.engine_srcs, bin_path)
+        if m == "btree":
+            btree_bin_path = bin_path
 
         for n in args.scales:
             k_eff = args.k_1e7 if n >= 10_000_000 else args.k
             tmp_csv = os.path.join(BUILD_DIR, f"_tmp_{m}_{n}.csv")
-            mode_name, metrics = run_one_scale(bin_path, m, n, k_eff, tmp_csv)
+            mode_name, metrics = run_one_scale(bin_path, m, n, k_eff, tmp_csv, run_mode=2, wal_sync="0")
             target_run["data"].setdefault(str(n), {})[mode_name] = metrics
             result["updated_at"] = datetime.now(timezone.utc).isoformat()
             write_json_atomic(out_path, result)
             print(f"[SAVED] {target_run['id']} ({target_run['label']}) | mode={mode_name} N={n:,}")
+
+    # LƯỢT 2: Chạy Phần 2 (Begin-Commit & Rollback) với TINYDB_WAL_SYNC=1 -> Tab 2 trên bench.html
+    tx_run = None
+    if run_tx_pass and btree_bin_path:
+        num2 = next_run_number(result["runs"])
+        rid2 = f"{target_run['id']}_tx" if args.run_id else f"run_{num2}"
+        label2 = base_label if base_label else f"Run {num2}"
+        tx_run = {
+            "id": rid2,
+            "label": label2,
+            "bench_type": "tx",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "data": {},
+        }
+        result["runs"].append(tx_run)
+
+        for n in args.sync_scales:
+            k_eff = args.k_1e7 if n >= 10_000_000 else args.k
+            tmp_csv = os.path.join(BUILD_DIR, f"_tmp_btree_tx_{n}.csv")
+            mode_name, metrics = run_one_scale(btree_bin_path, "btree", n, k_eff, tmp_csv, run_mode=1, wal_sync="1")
+            tx_run["data"].setdefault(str(n), {})[mode_name] = metrics
+            result["updated_at"] = datetime.now(timezone.utc).isoformat()
+            write_json_atomic(out_path, result)
+            print(f"[SAVED] {tx_run['id']} ({tx_run['label']}) | mode={mode_name} N={n:,}")
+
+    if "btree" in modes:
+        print_tx_summary(tx_run)
 
 
 if __name__ == "__main__":

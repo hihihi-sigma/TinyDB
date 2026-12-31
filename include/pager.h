@@ -23,6 +23,11 @@ typedef struct {
 } HashEntry;
 
 typedef struct {
+    uint32_t page_id;
+    uint32_t frame_id;
+} FlushCandidate;
+
+typedef struct {
     int          file_descriptor;
     uint64_t     file_length;
     uint32_t     num_pages;
@@ -33,10 +38,16 @@ typedef struct {
     uint32_t     dirty_count;
     BufferFrame *frames;
     uint8_t     *arena;
-
+    uint32_t     used_frames;
+    
     /* Open-addressing Hash Table (kích thước lũy thừa của 2 >= 2 * pool_capacity) */
-    uint32_t     hash_mask;     // hash_size - 1 (dùng bitwise AND thay cho %)
+    uint32_t     hash_mask;   // hash_size - 1 (dùng bitwise AND thay cho %)
     HashEntry   *hash_table;
+
+    /* Scratch buffers cấp phát sẵn cho batch flush (không malloc/free trong hot-path) */
+    FlushCandidate *flush_candidates;
+    uint32_t       *flush_page_ids;
+    const void    **flush_pages;
 
     // Begin - Commit
     bool        in_transaction; // True -> Begin-Commit

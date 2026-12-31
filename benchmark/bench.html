@@ -3,23 +3,47 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TinyDB B+Tree vs Linear Benchmark</title>
+  <title>TinyDB B+Tree &amp; Transaction Benchmark</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <style>
     :root {
       --bg: #0b1120; --panel: #111827; --card: #1e293b; --border: #334155;
       --text: #f8fafc; --muted: #94a3b8; --runa: #38bdf8; --runb: #34d399;
-      --linear: #f472b6; --good: #34d399; --warn: #fbbf24; --bad: #fb7185;
+      --linear: #f472b6; --tx: #a78bfa; --good: #34d399; --warn: #fbbf24; --bad: #fb7185;
     }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
     nav {
-      position: sticky; top: 0; z-index: 20; background: rgba(11,17,32,0.95);
+      position: sticky; top: 0; z-index: 20; background: rgba(11,17,32,0.96);
       border-bottom: 1px solid var(--border); padding: 12px 24px;
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
     }
-    .title h1 { margin: 0; font-size: 1.1rem; }
-    .title p { margin: 2px 0 0; font-size: 0.8rem; color: var(--muted); }
+    .nav-left { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+    .title h1 { margin: 0; font-size: 1.08rem; }
+    .title p { margin: 2px 0 0; font-size: 0.78rem; color: var(--muted); }
+
+    /* Mode Switcher (2 Loại Benchmark) */
+    .mode-tabs {
+      display: inline-flex; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; padding: 3px; gap: 4px;
+    }
+    .mode-tab {
+      background: transparent; color: var(--muted); border: none; border-radius: 7px;
+      padding: 6px 13px; font-size: 0.81rem; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px; transition: all 0.15s ease;
+    }
+    .mode-tab:hover { color: var(--text); }
+    .mode-tab.active[data-tab="core"] {
+      background: rgba(56,189,248,0.18); color: var(--runa); box-shadow: inset 0 0 0 1px rgba(56,189,248,0.45);
+    }
+    .mode-tab.active[data-tab="tx"] {
+      background: rgba(167,139,250,0.2); color: var(--tx); box-shadow: inset 0 0 0 1px rgba(167,139,250,0.5);
+    }
+    .tab-count {
+      font-size: 0.7rem; padding: 1px 6px; border-radius: 999px;
+      background: rgba(148,163,184,0.16); color: inherit;
+    }
+
     .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     select, button, label.btn {
       background: var(--card); color: var(--text); border: 1px solid var(--border);
@@ -75,7 +99,7 @@
     @media (max-width: 1120px) { .bd-grid { grid-template-columns: 1fr; } }
     .sub-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; }
     .sub-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-    .chart-holder { position: relative; flex: 1; min-height: 430px; }
+    .chart-holder { position: relative; flex: 1; min-height: 360px; }
 
     .pct-wrap { display: inline-flex; align-items: center; gap: 7px; justify-content: flex-end; }
     .pct-track { width: 52px; height: 6px; background: #0f172a; border-radius: 999px; overflow: hidden; }
@@ -95,39 +119,35 @@
     .good { color: var(--good); font-weight: 600; }
     .warn { color: var(--warn); font-weight: 600; }
     .bad  { color: var(--bad); font-weight: 600; }
-    .hidden { display: none; }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
   <nav>
-    <div class="title">
-      <h1>TinyDB B+Tree vs Linear Benchmark</h1>
-      <p>Tùy chọn bật/tắt Linear baseline · So sánh trực tiếp B+Tree giữa các lần chạy</p>
+    <div class="nav-left">
+      <div class="title">
+        <h1>TinyDB Benchmark Dashboard</h1>
+        <p id="navSubtitle">Phân tách Benchmark Cơ bản (1–5) &amp; Begin–Commit–Rollback (6+)</p>
+      </div>
+      <div class="mode-tabs" id="modeTabs">
+        <button type="button" class="mode-tab active" data-tab="core">
+          1. Benchmark Cơ bản <span class="tab-count" id="coreRunBadge">0</span>
+        </button>
+        <button type="button" class="mode-tab" data-tab="tx">
+          2. Begin–Commit &amp; Rollback <span class="tab-count" id="txRunBadge">0</span>
+        </button>
+      </div>
     </div>
+
     <div class="actions">
-      <select id="metricSelect">
-        <option value="select_eq">SELECT id = x (select_eq)</option>
-        <option value="rand_select_eq">RANDOM SELECT id = x (rand_select_eq)</option>
-        <option value="cold_select_eq">COLD SELECT id = x (cold_select_eq)</option>
-        <option value="select_gt">SELECT id &gt; x (select_gt)</option>
-        <option value="select_lt">SELECT id &lt; x (select_lt)</option>
-        <option value="select_range">SELECT khoảng AND (select_range)</option>
-        <option value="update_eq">UPDATE id = x (update_eq)</option>
-        <option value="rand_update_eq">RANDOM UPDATE id = x (rand_update_eq)</option>
-        <option value="delete_eq">DELETE id = x (delete_eq)</option>
-        <option value="rand_delete_eq">RANDOM DELETE id = x (rand_delete_eq)</option>
-        <option value="insert">INSERT RAM-only (insert)</option>
-        <option value="rand_insert">RANDOM INSERT (rand_insert)</option>
-        <option value="close_flush">CLOSE FLUSH disk (close_flush)</option>
-        <option value="insert_total">INSERT + FLUSH (insert_total)</option>
-      </select>
+      <select id="metricSelect"></select>
       <select id="scaleFocusSelect">
         <option value="10000">1e4 (10,000)</option>
         <option value="100000">1e5 (100,000)</option>
         <option value="1000000" selected>1e6 (1,000,000)</option>
         <option value="10000000">1e7 (10,000,000)</option>
       </select>
-      <label class="toggle"><input type="checkbox" id="showLinear" checked /> Hiện Linear</label>
+      <label class="toggle" id="linearToggleWrap"><input type="checkbox" id="showLinear" checked /> Hiện Linear</label>
       <label class="btn" for="dataFiles">Nạp JSON</label>
       <input type="file" id="dataFiles" accept=".json,application/json" />
       <button type="button" id="reloadBtn">Tải lại</button>
@@ -150,25 +170,13 @@
 
     <div class="kpi-grid" id="kpiGrid"></div>
 
-    <!-- 1. BẢNG ĐỐI CHIẾU TRỰC TIẾP 2 RUN LÊN ĐẦU -->
+    <!-- 1. BẢNG ĐỐI CHIẾU TRỰC TIẾP 2 RUN -->
     <div class="card hidden" id="compareCard">
-      <h2>Đối chiếu trực tiếp B+Tree: <span id="cmpTitle"></span></h2>
-      <p class="desc">So sánh đồng thời thời gian (ns/op, ms) và I/O stats (reads, writes, seeks, allocs, gets, gets/op). Màu xanh = Run A tốt hơn / ít tốn I/O hơn Run B.</p>
+      <h2>Đối chiếu trực tiếp: <span id="cmpTitle"></span></h2>
+      <p class="desc" id="cmpDesc">So sánh đồng thời thời gian (ns/op, ms) và I/O stats (reads, writes, seeks, allocs, gets, gets/op). Màu xanh = Run A tốt hơn / ít tốn I/O hơn Run B.</p>
       <div style="overflow-x:auto;">
         <table id="compareTable">
-          <thead>
-            <tr>
-              <th>Metric</th><th>Scale</th>
-              <th class="sep-left">A (ns/op)</th><th>B (ns/op)</th><th>Tốc độ (B/A)</th>
-              <th class="sep-left">A (ms)</th><th>B (ms)</th>
-              <th class="sep-left">reads (A / B)</th>
-              <th>writes (A / B)</th>
-              <th>seeks (A / B)</th>
-              <th>allocs (A / B)</th>
-              <th>gets (A / B)</th>
-              <th>gets/op (A / B)</th>
-            </tr>
-          </thead>
+          <thead></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -177,13 +185,13 @@
     <!-- 2. BIỂU ĐỒ TĂNG TRƯỞNG THEO SCALE -->
     <div class="charts-grid">
       <div class="card">
-        <h2>Trung bình mỗi query (ns / op — Log Scale)</h2>
-        <p class="desc">Xanh dương: Run A (B+Tree) · Xanh lá: Run B (B+Tree) · Hồng: Linear (nếu bật).</p>
+        <h2 id="avgChartTitle">Trung bình mỗi query (ns / op — Log Scale)</h2>
+        <p class="desc" id="avgChartDesc">Xanh dương: Run A (B+Tree) · Xanh lá: Run B (B+Tree) · Hồng: Linear (nếu bật).</p>
         <canvas id="avgChart" height="220"></canvas>
       </div>
       <div class="card">
-        <h2>Tổng thời gian batch (ms — Log Scale)</h2>
-        <p class="desc">So sánh tổng thời gian thực thi qua 1e4 – 1e7.</p>
+        <h2 id="totalChartTitle">Tổng thời gian batch (ms — Log Scale)</h2>
+        <p class="desc" id="totalChartDesc">So sánh tổng thời gian thực thi qua 1e4 – 1e7.</p>
         <canvas id="totalChart" height="220"></canvas>
       </div>
     </div>
@@ -213,12 +221,12 @@
       </div>
     </div>
 
-    <!-- 4. PHÂN TÍCH TỔNG THỜI GIAN & TỶ TRỌNG (%) TỪNG QUERY Ở DƯỚI CÙNG -->
+    <!-- 4. PHÂN TÍCH TỔNG THỜI GIAN & TỶ TRỌNG (%) -->
     <div class="card" id="breakdownCard">
       <div class="bd-head">
         <div>
-          <h2>Tổng thời gian &amp; Tỷ trọng (%) từng Query</h2>
-          <p class="desc" style="margin-bottom:0;">Chọn mốc bên dưới để xem từng query mất bao nhiêu thời gian (<code>ms</code> / <code>s</code>), chiếm bao nhiêu <code>%</code> và tổng ở cuối bảng.</p>
+          <h2 id="bdMainTitle">Tổng thời gian &amp; Tỷ trọng (%) từng Query</h2>
+          <p class="desc" id="bdMainDesc" style="margin-bottom:0;">Chọn mốc bên dưới để xem từng mục mất bao nhiêu thời gian (<code>ms</code> / <code>s</code>), chiếm bao nhiêu <code>%</code> và tổng ở cuối bảng.</p>
         </div>
         <div class="pill-group" id="bdScalePills"></div>
       </div>
@@ -228,7 +236,7 @@
       <div class="bd-grid">
         <div class="sub-panel">
           <div class="sub-head">
-            <h3 id="bdChartTitle" style="margin:0;">Biểu đồ xếp hạng từng Query</h3>
+            <h3 id="bdChartTitle" style="margin:0;">Biểu đồ xếp hạng</h3>
             <label class="toggle" style="padding:3px 8px;font-size:0.74rem;"><input type="checkbox" id="bdLogToggle" /> Log scale</label>
           </div>
           <div class="chart-holder">
@@ -238,7 +246,7 @@
 
         <div class="sub-panel" style="overflow-x:auto;">
           <div class="sub-head">
-            <h3 id="bdTableTitle" style="margin:0;">Thời gian từng Query</h3>
+            <h3 id="bdTableTitle" style="margin:0;">Thời gian chi tiết</h3>
             <span style="font-size:0.75rem;color:var(--muted);" id="bdTableSub"></span>
           </div>
           <table id="bdDetailTable">
@@ -255,27 +263,119 @@
     const SCALES = ["10000", "100000", "1000000", "10000000"];
     const SCALE_SHORT = { "ALL": "Tất cả (1e4–1e7)", "10000": "1e4", "100000": "1e5", "1000000": "1e6", "10000000": "1e7" };
     const SCALE_NAMES = { "ALL": "Tất cả (1e4 – 1e7)", "10000": "1e4 (10,000)", "100000": "1e5 (100,000)", "1000000": "1e6 (1,000,000)", "10000000": "1e7 (10,000,000)" };
-    const METRICS = [
+
+    const CORE_METRICS = [
       "insert", "rand_insert", "close_flush", "insert_total",
       "cold_select_eq", "select_eq", "rand_select_eq",
       "select_gt", "select_lt", "select_range",
       "update_eq", "rand_update_eq", "delete_eq", "rand_delete_eq"
     ];
+
+    const CORE_METRIC_OPTIONS = [
+      ["select_eq", "SELECT id = x (select_eq)"],
+      ["rand_select_eq", "RANDOM SELECT id = x (rand_select_eq)"],
+      ["cold_select_eq", "COLD SELECT id = x (cold_select_eq)"],
+      ["select_gt", "SELECT id > x (select_gt)"],
+      ["select_lt", "SELECT id < x (select_lt)"],
+      ["select_range", "SELECT khoảng AND (select_range)"],
+      ["update_eq", "UPDATE id = x (update_eq)"],
+      ["rand_update_eq", "RANDOM UPDATE id = x (rand_update_eq)"],
+      ["delete_eq", "DELETE id = x (delete_eq)"],
+      ["rand_delete_eq", "RANDOM DELETE id = x (rand_delete_eq)"],
+      ["insert", "INSERT RAM-only (insert)"],
+      ["rand_insert", "RANDOM INSERT (rand_insert)"],
+      ["close_flush", "CLOSE FLUSH disk (close_flush)"],
+      ["insert_total", "INSERT + FLUSH (insert_total)"]
+    ];
+
+    const BASE_TX_METRICS = [
+      "tx_batch_insert", "tx_oltp_mixed", "rollback_in_ram", "rollback_wal_spill"
+    ];
+
+    const TX_METRIC_LABELS = {
+      tx_batch_insert: "TX Batch Insert 5,000/tx (tx_batch_insert)",
+      tx_oltp_mixed: "TX OLTP Mixed 5 ops/tx (tx_oltp_mixed)",
+      rollback_in_ram: "Rollback trong RAM <70% (rollback_in_ram)",
+      rollback_wal_spill: "Rollback tràn WAL >70% (rollback_wal_spill)"
+    };
+
     const METRIC_COLORS = {
       rand_insert: "#fb7185", insert_total: "#f43f5e", insert: "#f97316", close_flush: "#fbbf24",
       select_gt: "#38bdf8", select_lt: "#0ea5e9", select_range: "#6366f1",
       rand_select_eq: "#818cf8", cold_select_eq: "#22d3ee", select_eq: "#2dd4bf",
-      rand_delete_eq: "#e879f9", delete_eq: "#c084fc", rand_update_eq: "#34d399", update_eq: "#4ade80"
+      rand_delete_eq: "#e879f9", delete_eq: "#c084fc", rand_update_eq: "#34d399", update_eq: "#4ade80",
+      tx_batch_insert: "#a78bfa", tx_oltp_mixed: "#38bdf8",
+      rollback_in_ram: "#34d399", rollback_wal_spill: "#fb7185"
     };
+
     const LABELS_STORAGE_KEY = "tinydb_run_labels";
     const DELETED_STORAGE_KEY = "tinydb_deleted_runs";
 
     let runs = [];
-    let selectedA = "";
-    let selectedB = "";
+    let activeTab = "core"; // "core" (Benchmark Cơ bản) | "tx" (Begin-Commit & Rollback)
+    let selectedMetricByTab = { core: "select_eq", tx: "tx_batch_insert" };
+    let selectedAByTab = { core: "", tx: "" };
+    let selectedBByTab = { core: "", tx: "" };
     let bdScale = "ALL";
     let lastRaw = "";
     let avgChart = null, totalChart = null, bdChart = null;
+
+    function isTxMetricName(name) {
+      return name.startsWith("tx_") || name.startsWith("rollback_");
+    }
+
+    function getTxMetricsList() {
+      const discovered = new Set(BASE_TX_METRICS);
+      for (const r of runs) {
+        if (!r?.data) continue;
+        for (const s of Object.keys(r.data)) {
+          const bt = r.data[s]?.btree || {};
+          for (const m of Object.keys(bt)) {
+            if (isTxMetricName(m)) discovered.add(m);
+          }
+        }
+      }
+      return [...discovered];
+    }
+
+    function getActiveMetrics() {
+      return activeTab === "tx" ? getTxMetricsList() : CORE_METRICS;
+    }
+
+    function runHasMetrics(run, metricList) {
+      if (!run?.data) return false;
+      for (const s of Object.keys(run.data)) {
+        const bt = run.data[s]?.btree || {};
+        const ln = run.data[s]?.linear || {};
+        for (const m of metricList) {
+          if (bt[m] || ln[m]) return true;
+        }
+      }
+      return false;
+    }
+
+    function cleanRunLabel(label) {
+      return String(label || "")
+        .replace(/\s*\(Sync\s*=\s*[01][^)]*\)/gi, "")
+        .replace(/\s*\[Tx\]/gi, "")
+        .trim();
+    }
+
+    function isTxBenchRun(run) {
+      if (!run) return false;
+      if (run.bench_type === "tx") return true;
+      if (run.bench_type === "core") return false;
+      const rid = String(run.id || "");
+      if (rid.endsWith("_tx") || rid.endsWith("_sync1")) return true;
+      if (/sync\s*=\s*1/i.test(String(run.label || ""))) return true;
+      return !runHasMetrics(run, CORE_METRICS) && runHasMetrics(run, getTxMetricsList());
+    }
+
+    function getRunsForTab(tab) {
+      return tab === "tx"
+        ? runs.filter(r => isTxBenchRun(r))
+        : runs.filter(r => !isTxBenchRun(r));
+    }
 
     function getSavedLabels() {
       try { return JSON.parse(localStorage.getItem(LABELS_STORAGE_KEY) || "{}"); }
@@ -310,15 +410,42 @@
       const deleted = getDeletedRuns();
       const list = Array.isArray(payload.runs)
         ? payload.runs
-        : (payload.data ? [{ id: "run_1", label: "Run 1", created_at: payload.updated_at || "", data: payload.data }] : []);
+        : (payload.data ? [{ id: "run_1", label: "Run 1", bench_type: "core", created_at: payload.updated_at || "", data: payload.data }] : []);
       return list
         .filter(r => !deleted.has(r.id))
-        .map(r => saved[r.id] ? { ...r, label: saved[r.id] } : r);
+        .map(r => {
+          const rawLabel = saved[r.id] || r.label;
+          return { ...r, displayLabel: cleanRunLabel(rawLabel) || r.id };
+        });
     }
 
-    function getRun(id) { return runs.find(r => r.id === id) || null; }
-    function getEntry(run, mode, scale, metric) { return run?.data?.[scale]?.[mode]?.[metric] || null; }
-    function isLinearEnabled() { return document.getElementById("showLinear").checked; }
+    function getCurrentRunA() {
+      const visible = getRunsForTab(activeTab);
+      return visible.find(r => r.id === selectedAByTab[activeTab]) || null;
+    }
+
+    function getCurrentRunB() {
+      const visible = getRunsForTab(activeTab);
+      return visible.find(r => r.id === selectedBByTab[activeTab]) || null;
+    }
+
+    function getEntry(run, mode, scale, metric) {
+      return run?.data?.[scale]?.[mode]?.[metric] || null;
+    }
+
+    function metricHasAnyData(run, metric) {
+      if (!run?.data) return false;
+      return SCALES.some(s => getEntry(run, "btree", s, metric) || getEntry(run, "linear", s, metric));
+    }
+
+    function scaleHasAnyData(run, scale, metricList) {
+      if (!run?.data?.[scale]) return false;
+      return metricList.some(m => getEntry(run, "btree", scale, m) || getEntry(run, "linear", scale, m));
+    }
+
+    function isLinearEnabled() {
+      return activeTab === "core" && document.getElementById("showLinear").checked;
+    }
 
     function runHasLinear(run) {
       if (!run?.data) return false;
@@ -343,11 +470,114 @@
       return `${m}p ${(sec % 60).toFixed(1)}s`;
     }
 
+    function fmtOpsPerSec(entry) {
+      if (!entry || !entry.total_ms || entry.total_ms <= 0 || !entry.k_ops) return "-";
+      const opsSec = (entry.k_ops * 1000) / entry.total_ms;
+      if (opsSec >= 1e6) return `${(opsSec / 1e6).toFixed(2)}M ops/s`;
+      if (opsSec >= 1e3) return `${(opsSec / 1e3).toFixed(1)}K ops/s`;
+      return `${opsSec.toFixed(0)} ops/s`;
+    }
+
+    function renderRunControls() {
+      const selA = document.getElementById("runASelect");
+      const selB = document.getElementById("runBSelect");
+      const coreRuns = getRunsForTab("core");
+      const txRuns = getRunsForTab("tx");
+
+      document.getElementById("coreRunBadge").textContent = `${coreRuns.length}`;
+      document.getElementById("txRunBadge").textContent = `${txRuns.length}`;
+
+      const visible = activeTab === "tx" ? txRuns : coreRuns;
+      if (!visible.length) {
+        const emptyMsg = activeTab === "tx"
+          ? "(Chưa có dữ liệu Begin–Commit & Rollback)"
+          : "(Chưa có dữ liệu Benchmark Cơ bản)";
+        selA.innerHTML = `<option value="">${emptyMsg}</option>`;
+        selB.innerHTML = `<option value="">-- Không so sánh --</option>`;
+        selectedAByTab[activeTab] = "";
+        selectedBByTab[activeTab] = "";
+        return;
+      }
+
+      if (!visible.some(r => r.id === selectedAByTab[activeTab])) {
+        selectedAByTab[activeTab] = visible[visible.length - 1].id;
+      }
+      if (selectedBByTab[activeTab] &&
+          (!visible.some(r => r.id === selectedBByTab[activeTab]) || selectedBByTab[activeTab] === selectedAByTab[activeTab])) {
+        selectedBByTab[activeTab] = "";
+      }
+
+      const formatOpt = (r) => `<option value="${r.id}">${r.displayLabel} (${r.id})</option>`;
+      selA.innerHTML = visible.map(formatOpt).join("");
+      selA.value = selectedAByTab[activeTab];
+
+      selB.innerHTML = `<option value="">-- Không so sánh --</option>` +
+        visible.filter(r => r.id !== selectedAByTab[activeTab]).map(formatOpt).join("");
+      selB.value = selectedBByTab[activeTab];
+    }
+
+    function updateTabUI() {
+      const rA = getCurrentRunA();
+      const metricList = getActiveMetrics();
+
+      document.querySelectorAll(".mode-tab").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.tab === activeTab);
+      });
+
+      const linearWrap = document.getElementById("linearToggleWrap");
+      linearWrap.classList.toggle("hidden", activeTab === "tx");
+
+      const mSelect = document.getElementById("metricSelect");
+      if (activeTab === "core") {
+        mSelect.innerHTML = CORE_METRIC_OPTIONS
+          .map(([val, text]) => `<option value="${val}">${text}</option>`)
+          .join("");
+        if (!CORE_METRICS.includes(selectedMetricByTab.core) || (rA && !metricHasAnyData(rA, selectedMetricByTab.core))) {
+          const valid = CORE_METRICS.find(m => metricHasAnyData(rA, m));
+          selectedMetricByTab.core = valid || "select_eq";
+        }
+        mSelect.value = selectedMetricByTab.core;
+
+        document.getElementById("avgChartTitle").textContent = "Trung bình mỗi query (ns / op — Log Scale)";
+        document.getElementById("avgChartDesc").textContent = "Xanh dương: Run A (B+Tree) · Xanh lá: Run B (B+Tree) · Hồng: Linear (nếu bật).";
+        document.getElementById("totalChartTitle").textContent = "Tổng thời gian batch (ms — Log Scale)";
+        document.getElementById("totalChartDesc").textContent = "So sánh tổng thời gian thực thi 14 metric cơ bản qua 1e4 – 1e7.";
+        document.getElementById("bdMainTitle").textContent = "Tổng thời gian & Tỷ trọng (%) từng Query (Benchmark Cơ bản)";
+        document.getElementById("bdMainDesc").innerHTML = "Chọn mốc bên dưới để xem từng query cơ bản mất bao nhiêu thời gian (<code>ms</code> / <code>s</code>), chiếm bao nhiêu <code>%</code> và tổng ở cuối bảng.";
+      } else {
+        mSelect.innerHTML = metricList
+          .map(val => `<option value="${val}">${TX_METRIC_LABELS[val] || val}</option>`)
+          .join("");
+        if (!metricList.includes(selectedMetricByTab.tx) || (rA && !metricHasAnyData(rA, selectedMetricByTab.tx))) {
+          const valid = metricList.find(m => metricHasAnyData(rA, m));
+          selectedMetricByTab.tx = valid || metricList[0] || "tx_batch_insert";
+        }
+        mSelect.value = selectedMetricByTab.tx;
+
+        document.getElementById("avgChartTitle").textContent = "Độ trễ trung bình mỗi Transaction / Op (ns / op — Log Scale)";
+        document.getElementById("avgChartDesc").textContent = "Xanh dương: Run A · Xanh lá: Run B.";
+        document.getElementById("totalChartTitle").textContent = "Tổng thời gian pha Transaction / Rollback (ms — Log Scale)";
+        document.getElementById("totalChartDesc").textContent = "So sánh chi phí BEGIN–COMMIT, OLTP hỗn hợp và ROLLBACK.";
+        document.getElementById("bdMainTitle").textContent = "Tổng thời gian & Tỷ trọng (%) nhóm Begin–Commit & Rollback";
+        document.getElementById("bdMainDesc").innerHTML = "Phân tích riêng nhóm lệnh <code>BEGIN–COMMIT</code> &amp; <code>ROLLBACK</code>.";
+      }
+
+      // Tự động chọn mốc scale có dữ liệu nếu mốc hiện tại chưa có
+      const sSelect = document.getElementById("scaleFocusSelect");
+      if (rA && !scaleHasAnyData(rA, sSelect.value, metricList)) {
+        const availableScales = SCALES.filter(s => scaleHasAnyData(rA, s, metricList));
+        if (availableScales.length > 0) {
+          sSelect.value = availableScales[availableScales.length - 1];
+        }
+      }
+    }
+
     function calcBreakdown(run, scaleKey) {
+      const metricList = getActiveMetrics();
       if (!run) return { totalMs: 0, rows: [] };
       const targetScales = scaleKey === "ALL" ? SCALES : [scaleKey];
       let totalMs = 0;
-      const rows = METRICS.map(m => {
+      const rows = metricList.map(m => {
         let sumMs = 0, sumOps = 0, has = false;
         for (const s of targetScales) {
           const e = getEntry(run, "btree", s, m);
@@ -373,9 +603,10 @@
 
     function renderBreakdownPills(grandA) {
       const container = document.getElementById("bdScalePills");
+      const rA = getCurrentRunA();
       const keys = ["ALL", ...SCALES];
       container.innerHTML = keys.map(sk => {
-        const info = calcBreakdown(getRun(selectedA), sk);
+        const info = calcBreakdown(rA, sk);
         const share = (grandA.totalMs > 0 && sk !== "ALL") ? ` (${(info.totalMs / grandA.totalMs * 100).toFixed(1)}%)` : "";
         const act = sk === bdScale ? "active" : "";
         return `<button type="button" class="pill-btn ${act}" data-scale="${sk}">${SCALE_SHORT[sk]}${share}</button>`;
@@ -390,9 +621,10 @@
     }
 
     function renderBreakdown() {
-      const rA = getRun(selectedA);
-      const rB = getRun(selectedB);
+      const rA = getCurrentRunA();
+      const rB = getCurrentRunB();
       const scopeLabel = SCALE_NAMES[bdScale] || bdScale;
+      const itemNoun = activeTab === "tx" ? "Pha Tx" : "Query";
 
       const grandA = calcBreakdown(rA, "ALL");
       const curA = calcBreakdown(rA, bdScale);
@@ -409,9 +641,8 @@
       const top2 = ranked[1] || null;
       const scopePctOfGrand = (grandA.totalMs > 0 && bdScale !== "ALL") ? (curA.totalMs / grandA.totalMs) * 100 : 100;
 
-      // 4 KPI Cards
       let fourthKpi = `
-        <div class="kpi"><div class="k-label">Tổng cả Benchmark (1e4–1e7)</div>
+        <div class="kpi"><div class="k-label">Tổng nhóm ${activeTab === "tx" ? "BCR" : "Cơ bản"}</div>
           <div class="k-val" style="color:var(--runa)">${fmtShortTime(grandA.totalMs)}</div>
           <div class="k-sub">${grandA.totalMs.toLocaleString("en-US", { maximumFractionDigits: 2 })} ms</div></div>`;
       if (rB && curA.totalMs > 0 && curB.totalMs > 0) {
@@ -427,28 +658,27 @@
       document.getElementById("bdKpiGrid").innerHTML = `
         <div class="kpi"><div class="k-label">Tổng thời gian — ${scopeLabel}</div>
           <div class="k-val" style="color:var(--runa)">${fmtShortTime(curA.totalMs)}</div>
-          <div class="k-sub">${curA.totalMs.toLocaleString("en-US", { maximumFractionDigits: 2 })} ms · Chiếm <strong>${scopePctOfGrand.toFixed(2)}%</strong> cả bench</div></div>
-        <div class="kpi"><div class="k-label">Query chậm nhất (#1)</div>
+          <div class="k-sub">${curA.totalMs.toLocaleString("en-US", { maximumFractionDigits: 2 })} ms · Chiếm <strong>${scopePctOfGrand.toFixed(2)}%</strong> nhóm này</div></div>
+        <div class="kpi"><div class="k-label">${itemNoun} tốn thời gian nhất (#1)</div>
           <div class="k-val" style="color:var(--bad)">${top1 ? top1.metric : "-"}</div>
           <div class="k-sub">${top1 ? `${fmtShortTime(top1.totalMs)} · Chiếm <strong>${top1.pct.toFixed(2)}%</strong> mốc này` : "-"}</div></div>
-        <div class="kpi"><div class="k-label">Query đứng thứ 2 (#2)</div>
+        <div class="kpi"><div class="k-label">${itemNoun} đứng thứ 2 (#2)</div>
           <div class="k-val" style="color:var(--warn)">${top2 ? top2.metric : "-"}</div>
           <div class="k-sub">${top2 ? `${fmtShortTime(top2.totalMs)} · Chiếm <strong>${top2.pct.toFixed(2)}%</strong> mốc này` : "-"}</div></div>
         ${fourthKpi}
       `;
 
-      // Left: Horizontal Ranking Chart
       document.getElementById("bdChartTitle").textContent = `Xếp hạng thời gian — ${scopeLabel}`;
       const useLog = document.getElementById("bdLogToggle").checked;
       const datasets = [{
-        label: `${rA?.label || "Run A"} (ms)`,
+        label: `${rA?.displayLabel || "Run A"} (ms)`,
         data: ranked.map(x => x.totalMs > 0 ? Number(x.totalMs.toFixed(3)) : null),
         backgroundColor: ranked.map(x => x.color),
         borderRadius: 4
       }];
       if (rB) {
         datasets.push({
-          label: `${rB.label} (ms)`,
+          label: `${rB.displayLabel} (ms)`,
           data: ranked.map(x => {
             const b = mapB.get(x.metric);
             return (b && b.totalMs > 0) ? Number(b.totalMs.toFixed(3)) : null;
@@ -488,9 +718,8 @@
         }
       });
 
-      // Right: Per-Query Time Table with Total Row at Bottom
-      document.getElementById("bdTableTitle").textContent = `Thời gian từng Query — ${scopeLabel}`;
-      document.getElementById("bdTableSub").textContent = rB ? `${rA?.label || "A"} vs ${rB.label}` : (rA?.label || "Run A");
+      document.getElementById("bdTableTitle").textContent = `Thời gian từng ${itemNoun} — ${scopeLabel}`;
+      document.getElementById("bdTableSub").textContent = rB ? `${rA?.displayLabel || "A"} vs ${rB.displayLabel}` : (rA?.displayLabel || "Run A");
 
       const dHead = document.querySelector("#bdDetailTable thead");
       const dBody = document.querySelector("#bdDetailTable tbody");
@@ -499,7 +728,7 @@
       dHead.innerHTML = rB
         ? `<tr>
             <th>#</th>
-            <th>Query</th>
+            <th>${itemNoun}</th>
             <th class="sep-left">Thời gian A</th>
             <th>% (A)</th>
             <th class="sep-left">Thời gian B</th>
@@ -508,7 +737,7 @@
            </tr>`
         : `<tr>
             <th>#</th>
-            <th>Query</th>
+            <th>${itemNoun}</th>
             <th class="sep-left">Thời gian</th>
             <th>Tỷ trọng (%)</th>
             <th class="sep-left">TB / op</th>
@@ -540,11 +769,10 @@
           <td><code>${it.metric}</code></td>
           <td class="sep-left">${fmtReadableTime(it.totalMs)}</td>
           <td>${bar}</td>
-          <td class="sep-left">${it.avgNs != null ? it.avgNs.toFixed(1) + " ns" : "-"}</td>
+          <td class="sep-left">${it.avgNs != null ? (it.avgNs >= 1000 ? (it.avgNs / 1000).toFixed(2) + " µs" : it.avgNs.toFixed(1) + " ns") : "-"}</td>
         </tr>`;
       }).join("");
 
-      // Total row at the bottom of the right table
       if (ranked.length === 0) {
         dFoot.innerHTML = "";
       } else if (rB) {
@@ -574,30 +802,8 @@
       }
     }
 
-    function renderRunControls() {
-      const selA = document.getElementById("runASelect");
-      const selB = document.getElementById("runBSelect");
-
-      if (!runs.length) {
-        selA.innerHTML = `<option value="">(Chưa có dữ liệu)</option>`;
-        selB.innerHTML = `<option value="">-- Không so sánh --</option>`;
-        return;
-      }
-      if (!getRun(selectedA)) selectedA = runs[runs.length - 1].id;
-      if (selectedB && (!getRun(selectedB) || selectedB === selectedA)) selectedB = "";
-
-      selA.innerHTML = runs.map(r => `<option value="${r.id}">${r.label} (${r.id})</option>`).join("");
-      selA.value = selectedA;
-
-      selB.innerHTML = `<option value="">-- Không so sánh --</option>` +
-        runs.filter(r => r.id !== selectedA)
-            .map(r => `<option value="${r.id}">${r.label} (${r.id})</option>`)
-            .join("");
-      selB.value = selectedB;
-    }
-
     function renderKPIs() {
-      const rA = getRun(selectedA), rB = getRun(selectedB);
+      const rA = getCurrentRunA(), rB = getCurrentRunB();
       const metric = document.getElementById("metricSelect").value;
       const scale = document.getElementById("scaleFocusSelect").value;
       const showLin = isLinearEnabled();
@@ -610,12 +816,32 @@
       const linSpeedup = (a && lA && a.avg_ns_per_op > 0) ? (lA.avg_ns_per_op / a.avg_ns_per_op) : null;
       const gA = (a && a.k_ops && a.gets != null) ? (a.gets / a.k_ops) : null;
 
+      if (activeTab === "tx") {
+        const latA = a ? (a.avg_ns_per_op >= 1000 ? `${(a.avg_ns_per_op / 1000).toFixed(2)} µs/op` : `${a.avg_ns_per_op.toFixed(1)} ns/op`) : "-";
+        const latB = b ? (b.avg_ns_per_op >= 1000 ? `${(b.avg_ns_per_op / 1000).toFixed(2)} µs/op` : `${b.avg_ns_per_op.toFixed(1)} ns/op`) : "-";
+        document.getElementById("kpiGrid").innerHTML = `
+          <div class="kpi"><div class="k-label">${rA?.displayLabel || "Run A"} — Độ trễ</div>
+            <div class="k-val" style="color:var(--tx)">${latA}</div>
+            <div class="k-sub">Tổng: ${a ? fmtReadableTime(a.total_ms) : "-"} · ops=${a?.k_ops?.toLocaleString() ?? "-"}</div></div>
+          <div class="kpi"><div class="k-label">Thông lượng (Throughput)</div>
+            <div class="k-val" style="color:var(--runa)">${fmtOpsPerSec(a)}</div>
+            <div class="k-sub">${rB ? `Run B: ${fmtOpsPerSec(b)} (${latB})` : "Chọn Run B để đối chiếu"}</div></div>
+          <div class="kpi"><div class="k-label">So sánh tốc độ (Run B / Run A)</div>
+            <div class="k-val ${speedRatio == null ? "" : (speedRatio >= 1 ? "good" : "bad")}">${speedRatio != null ? speedRatio.toFixed(2) + "x" : "-"}</div>
+            <div class="k-sub">${speedRatio == null ? "Chưa chọn Run B" : (speedRatio >= 1 ? `${rA.displayLabel} nhanh hơn ${rB.displayLabel}` : `${rA.displayLabel} chậm hơn ${rB.displayLabel}`)}</div></div>
+          <div class="kpi"><div class="k-label">I/O Disk (Run A — N=${Number(scale).toLocaleString()})</div>
+            <div class="k-val">${a?.writes ?? "-"} W / ${a?.reads ?? "-"} R</div>
+            <div class="k-sub">seeks=${a?.seeks ?? "-"} · gets/op=${gA != null ? gA.toFixed(2) : "-"}</div></div>
+        `;
+        return;
+      }
+
       let thirdCard = "";
       if (rB) {
         thirdCard = `
           <div class="kpi"><div class="k-label">Cải thiện B+Tree (Run B / Run A)</div>
             <div class="k-val ${speedRatio == null ? "" : (speedRatio >= 1 ? "good" : "bad")}">${speedRatio != null ? speedRatio.toFixed(2) + "x" : "-"}</div>
-            <div class="k-sub">${speedRatio == null ? "-" : (speedRatio >= 1 ? `${rA.label} nhanh hơn ${rB.label}` : `${rA.label} chậm hơn ${rB.label}`)}</div></div>`;
+            <div class="k-sub">${speedRatio == null ? "-" : (speedRatio >= 1 ? `${rA.displayLabel} nhanh hơn ${rB.displayLabel}` : `${rA.displayLabel} chậm hơn ${rB.displayLabel}`)}</div></div>`;
       } else if (showLin) {
         thirdCard = `
           <div class="kpi"><div class="k-label">Speedup (Linear / B+Tree)</div>
@@ -629,15 +855,15 @@
       }
 
       const secondCard = showLin && !rB
-        ? `<div class="kpi"><div class="k-label">${rA?.label || "Run A"} — Linear</div>
+        ? `<div class="kpi"><div class="k-label">${rA?.displayLabel || "Run A"} — Linear</div>
             <div class="k-val" style="color:var(--linear)">${lA ? lA.avg_ns_per_op.toFixed(1) + " ns/op" : "-"}</div>
             <div class="k-sub">Tổng: ${lA ? lA.total_ms.toFixed(2) + " ms" : "-"}</div></div>`
-        : `<div class="kpi"><div class="k-label">${rB ? rB.label + " — B+Tree" : "Run B (Chưa chọn)"}</div>
+        : `<div class="kpi"><div class="k-label">${rB ? rB.displayLabel + " — B+Tree" : "Run B (Chưa chọn)"}</div>
             <div class="k-val" style="color:var(--runb)">${b ? b.avg_ns_per_op.toFixed(1) + " ns/op" : "-"}</div>
             <div class="k-sub">Tổng: ${b ? b.total_ms.toFixed(2) + " ms" : "-"}</div></div>`;
 
       document.getElementById("kpiGrid").innerHTML = `
-        <div class="kpi"><div class="k-label">${rA?.label || "Run A"} — B+Tree</div>
+        <div class="kpi"><div class="k-label">${rA?.displayLabel || "Run A"} — B+Tree</div>
           <div class="k-val" style="color:var(--runa)">${a ? a.avg_ns_per_op.toFixed(1) + " ns/op" : "-"}</div>
           <div class="k-sub">Tổng: ${a ? a.total_ms.toFixed(2) + " ms" : "-"} · gets/op: ${gA != null ? gA.toFixed(2) : "-"}</div></div>
         ${secondCard}
@@ -649,23 +875,25 @@
     }
 
     function renderCharts() {
-      const rA = getRun(selectedA), rB = getRun(selectedB);
+      const rA = getCurrentRunA(), rB = getCurrentRunB();
       const metric = document.getElementById("metricSelect").value;
       const showLin = isLinearEnabled();
       const labels = ["1e4", "1e5", "1e6", "1e7"];
+      const primaryColor = activeTab === "tx" ? "#a78bfa" : "#38bdf8";
+      const primaryFill = activeTab === "tx" ? "rgba(167,139,250,0.78)" : "rgba(56,189,248,0.78)";
 
       const avgDatasets = [
-        { label: `${rA?.label || "Run A"} B+Tree`, data: SCALES.map(s => getEntry(rA, "btree", s, metric)?.avg_ns_per_op ?? null), borderColor: "#38bdf8", backgroundColor: "rgba(56,189,248,0.2)", tension: 0.25 }
+        { label: `${rA?.displayLabel || "Run A"}`, data: SCALES.map(s => getEntry(rA, "btree", s, metric)?.avg_ns_per_op ?? null), borderColor: primaryColor, backgroundColor: "rgba(56,189,248,0.2)", tension: 0.25 }
       ];
       if (rB) {
         avgDatasets.push({
-          label: `${rB.label} B+Tree`, data: SCALES.map(s => getEntry(rB, "btree", s, metric)?.avg_ns_per_op ?? null),
+          label: `${rB.displayLabel}`, data: SCALES.map(s => getEntry(rB, "btree", s, metric)?.avg_ns_per_op ?? null),
           borderColor: "#34d399", backgroundColor: "rgba(52,211,153,0.2)", borderDash: [6, 4], tension: 0.25
         });
       }
       if (showLin) {
         avgDatasets.push({
-          label: `${rA?.label || "Run A"} Linear`, data: SCALES.map(s => getEntry(rA, "linear", s, metric)?.avg_ns_per_op ?? null),
+          label: `${rA?.displayLabel || "Run A"} Linear`, data: SCALES.map(s => getEntry(rA, "linear", s, metric)?.avg_ns_per_op ?? null),
           borderColor: "#f472b6", backgroundColor: "rgba(244,114,182,0.2)", tension: 0.25
         });
       }
@@ -677,18 +905,18 @@
       });
 
       const totDatasets = [
-        { label: `${rA?.label || "Run A"} B+Tree (ms)`, data: SCALES.map(s => getEntry(rA, "btree", s, metric)?.total_ms ?? null), backgroundColor: "rgba(56,189,248,0.78)" }
+        { label: `${rA?.displayLabel || "Run A"} (ms)`, data: SCALES.map(s => getEntry(rA, "btree", s, metric)?.total_ms ?? null), backgroundColor: primaryFill }
       ];
       if (rB) {
-        totDatasets.push({ label: `${rB.label} B+Tree (ms)`, data: SCALES.map(s => getEntry(rB, "btree", s, metric)?.total_ms ?? null), backgroundColor: "rgba(52,211,153,0.72)" });
+        totDatasets.push({ label: `${rB.displayLabel} (ms)`, data: SCALES.map(s => getEntry(rB, "btree", s, metric)?.total_ms ?? null), backgroundColor: "rgba(52,211,153,0.72)" });
       }
       if (showLin) {
-        totDatasets.push({ label: `${rA?.label || "Run A"} Linear (ms)`, data: SCALES.map(s => getEntry(rA, "linear", s, metric)?.total_ms ?? null), backgroundColor: "rgba(244,114,182,0.72)" });
+        totDatasets.push({ label: `${rA?.displayLabel || "Run A"} Linear (ms)`, data: SCALES.map(s => getEntry(rA, "linear", s, metric)?.total_ms ?? null), backgroundColor: "rgba(244,114,182,0.72)" });
       }
       if (totalChart) totalChart.destroy();
       totalChart = new Chart(document.getElementById("totalChart"), {
         type: "bar", data: { labels, datasets: totDatasets },
-        options: { responsive: true, scales: { y: { type: "logarithmic", min: 0.1, ticks: { color: "#94a3b8" }, grid: { color: "#334155" } }, x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } } }, plugins: { legend: { labels: { color: "#f8fafc" } } } }
+        options: { responsive: true, scales: { y: { type: "logarithmic", min: 0.01, ticks: { color: "#94a3b8" }, grid: { color: "#334155" } }, x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } } }, plugins: { legend: { labels: { color: "#f8fafc" } } } }
       });
     }
 
@@ -704,25 +932,41 @@
     function fillDetailTable(run, tableEl, showLin) {
       const thead = tableEl.querySelector("thead");
       const tbody = tableEl.querySelector("tbody");
+      const metricList = getActiveMetrics();
 
-      thead.innerHTML = showLin
-        ? `<tr>
-            <th>Metric</th><th>Scale</th><th>Ops</th>
-            <th class="sep-left">B+Tree (ms)</th><th>Linear (ms)</th>
-            <th>B+Tree (ns/op)</th><th>Linear (ns/op)</th><th>Speedup (L/B)</th>
-            <th class="sep-left">reads</th><th>writes</th><th>seeks</th><th>allocs</th><th>gets</th><th>gets/op</th>
-           </tr>`
-        : `<tr>
-            <th>Metric</th><th>Scale</th><th>Ops</th>
-            <th class="sep-left">Tổng (ms)</th><th>TB (ns/op)</th><th>TB (µs/op)</th>
-            <th class="sep-left">reads</th><th>writes</th><th>seeks</th><th>allocs</th><th>gets</th><th>gets/op</th>
-           </tr>`;
+      if (activeTab === "tx") {
+        thead.innerHTML = `<tr>
+          <th>Pha Tx / Rollback</th><th>Scale</th><th>Ops</th>
+          <th class="sep-left">Tổng (ms)</th><th>TB (µs/op)</th><th>Throughput</th>
+          <th class="sep-left">reads</th><th>writes</th><th>seeks</th><th>allocs</th><th>gets</th><th>gets/op</th>
+        </tr>`;
+      } else if (showLin) {
+        thead.innerHTML = `<tr>
+          <th>Metric</th><th>Scale</th><th>Ops</th>
+          <th class="sep-left">B+Tree (ms)</th><th>Linear (ms)</th>
+          <th>B+Tree (ns/op)</th><th>Linear (ns/op)</th><th>Speedup (L/B)</th>
+          <th class="sep-left">reads</th><th>writes</th><th>seeks</th><th>allocs</th><th>gets</th><th>gets/op</th>
+        </tr>`;
+      } else {
+        thead.innerHTML = `<tr>
+          <th>Metric</th><th>Scale</th><th>Ops</th>
+          <th class="sep-left">Tổng (ms)</th><th>TB (ns/op)</th><th>TB (µs/op)</th>
+          <th class="sep-left">reads</th><th>writes</th><th>seeks</th><th>allocs</th><th>gets</th><th>gets/op</th>
+        </tr>`;
+      }
 
       tbody.innerHTML = "";
-      if (!run) return;
-      let count = 0;
+      if (!run) {
+        const cols = (activeTab === "core" && showLin) ? 14 : 12;
+        const msg = activeTab === "tx"
+          ? "Chưa có dữ liệu Begin–Commit & Rollback. Hãy chạy: python benchmark/run_bench.py --mode btree --label \"...\""
+          : "Chưa có dữ liệu Benchmark Cơ bản.";
+        tbody.innerHTML = `<tr><td colspan="${cols}" style="text-align:center;color:var(--muted);padding:14px;">${msg}</td></tr>`;
+        return;
+      }
 
-      for (const m of METRICS) {
+      let count = 0;
+      for (const m of metricList) {
         for (const s of SCALES) {
           const b = getEntry(run, "btree", s, m);
           const l = showLin ? getEntry(run, "linear", s, m) : null;
@@ -732,7 +976,22 @@
           const gOp = (b && b.k_ops && b.gets != null) ? (b.gets / b.k_ops).toFixed(2) : "-";
           const tr = document.createElement("tr");
 
-          if (showLin) {
+          if (activeTab === "tx") {
+            tr.innerHTML = `
+              <td><code>${m}</code></td>
+              <td>${Number(s).toLocaleString()}</td>
+              <td>${b.k_ops ?? "-"}</td>
+              <td class="sep-left">${b.total_ms.toFixed(2)}</td>
+              <td>${(b.avg_ns_per_op / 1000).toFixed(3)}</td>
+              <td class="good">${fmtOpsPerSec(b)}</td>
+              <td class="sep-left">${b.reads ?? "-"}</td>
+              <td>${b.writes ?? "-"}</td>
+              <td>${b.seeks ?? "-"}</td>
+              <td>${b.allocs ?? "-"}</td>
+              <td>${b.gets ?? "-"}</td>
+              <td>${gOp}</td>
+            `;
+          } else if (showLin) {
             const sp = (b && l && b.avg_ns_per_op > 0) ? (l.avg_ns_per_op / b.avg_ns_per_op) : null;
             tr.innerHTML = `
               <td><code>${m}</code></td>
@@ -771,29 +1030,48 @@
       }
 
       if (count === 0) {
-        const cols = showLin ? 14 : 12;
-        tbody.innerHTML = `<tr><td colspan="${cols}" style="text-align:center;color:var(--muted);padding:14px;">Không có dữ liệu trong ${run.label}.</td></tr>`;
+        const cols = (activeTab === "core" && showLin) ? 14 : 12;
+        tbody.innerHTML = `<tr><td colspan="${cols}" style="text-align:center;color:var(--muted);padding:14px;">Không có dữ liệu trong "${run.displayLabel}".</td></tr>`;
       }
     }
 
     function renderAllTables() {
-      const rA = getRun(selectedA);
-      const rB = getRun(selectedB);
+      const rA = getCurrentRunA();
+      const rB = getCurrentRunB();
       const hasCmp = Boolean(rA && rB);
       const showLin = isLinearEnabled();
+      const metricList = getActiveMetrics();
 
       const compareCard = document.getElementById("compareCard");
       if (!hasCmp) {
         compareCard.classList.add("hidden");
       } else {
         compareCard.classList.remove("hidden");
-        document.getElementById("cmpTitle").textContent = `${rA.label} vs ${rB.label}`;
+        document.getElementById("cmpTitle").textContent = `${rA.displayLabel} vs ${rB.displayLabel}`;
+        const cmpHead = document.querySelector("#compareTable thead");
         const cmpBody = document.querySelector("#compareTable tbody");
+
+        const unitCol = activeTab === "tx" ? "µs/op" : "ns/op";
+        cmpHead.innerHTML = `
+          <tr>
+            <th>${activeTab === "tx" ? "Pha Tx" : "Metric"}</th><th>Scale</th>
+            <th class="sep-left">A (${unitCol})</th><th>B (${unitCol})</th><th>Tốc độ (B/A)</th>
+            <th class="sep-left">A (ms)</th><th>B (ms)</th>
+            <th class="sep-left">reads (A / B)</th>
+            <th>writes (A / B)</th>
+            <th>seeks (A / B)</th>
+            <th>allocs (A / B)</th>
+            <th>gets (A / B)</th>
+            <th>gets/op (A / B)</th>
+          </tr>`;
+
         cmpBody.innerHTML = "";
-        for (const m of METRICS) {
+        let cmpRows = 0;
+        for (const m of metricList) {
           for (const s of SCALES) {
             const a = getEntry(rA, "btree", s, m), b = getEntry(rB, "btree", s, m);
             if (!a && !b) continue;
+            cmpRows++;
             let ratioTxt = "-", cls = "";
             if (a && b && a.avg_ns_per_op > 0) {
               const ratio = b.avg_ns_per_op / a.avg_ns_per_op;
@@ -803,13 +1081,15 @@
             }
             const gA = (a && a.k_ops && a.gets != null) ? Number((a.gets / a.k_ops).toFixed(2)) : null;
             const gB = (b && b.k_ops && b.gets != null) ? Number((b.gets / b.k_ops).toFixed(2)) : null;
+            const div = activeTab === "tx" ? 1000 : 1;
+            const dec = activeTab === "tx" ? 2 : 1;
 
             const tr = document.createElement("tr");
             tr.innerHTML = `
               <td><code>${m}</code></td>
               <td>${Number(s).toLocaleString()}</td>
-              <td class="sep-left">${a ? a.avg_ns_per_op.toFixed(1) : "-"}</td>
-              <td>${b ? b.avg_ns_per_op.toFixed(1) : "-"}</td>
+              <td class="sep-left">${a ? (a.avg_ns_per_op / div).toFixed(dec) : "-"}</td>
+              <td>${b ? (b.avg_ns_per_op / div).toFixed(dec) : "-"}</td>
               <td class="${cls}">${ratioTxt}</td>
               <td class="sep-left">${a ? a.total_ms.toFixed(2) : "-"}</td>
               <td>${b ? b.total_ms.toFixed(2) : "-"}</td>
@@ -823,18 +1103,21 @@
             cmpBody.appendChild(tr);
           }
         }
+        if (cmpRows === 0) {
+          cmpBody.innerHTML = `<tr><td colspan="13" style="text-align:center;color:var(--muted);padding:14px;">Không có dữ liệu giao nhau trong nhóm này giữa "${rA.displayLabel}" và "${rB.displayLabel}".</td></tr>`;
+        }
       }
 
       const grid = document.getElementById("tablesGrid");
       const cardB = document.getElementById("cardB");
-      document.getElementById("badgeA").textContent = rA ? `${rA.label} (${rA.id})` : "Run A";
+      document.getElementById("badgeA").textContent = rA ? `${rA.displayLabel} (${rA.id})` : "Run A";
       document.getElementById("descA").textContent = rA?.created_at ? `Lưu lúc: ${rA.created_at}` : "";
       fillDetailTable(rA, document.getElementById("tableA"), showLin);
 
       if (hasCmp) {
         grid.classList.add("two-cols");
         cardB.classList.remove("hidden");
-        document.getElementById("badgeB").textContent = `${rB.label} (${rB.id})`;
+        document.getElementById("badgeB").textContent = `${rB.displayLabel} (${rB.id})`;
         document.getElementById("descB").textContent = rB.created_at ? `Lưu lúc: ${rB.created_at}` : "";
         fillDetailTable(rB, document.getElementById("tableB"), showLin);
       } else {
@@ -845,10 +1128,17 @@
 
     function renderAll() {
       renderRunControls();
+      updateTabUI();
       renderKPIs();
       renderAllTables();
       renderCharts();
       renderBreakdown();
+    }
+
+    function switchTab(newTab) {
+      if (newTab !== "core" && newTab !== "tx") return;
+      activeTab = newTab;
+      renderAll();
     }
 
     async function pollFiles(force = false) {
@@ -860,41 +1150,62 @@
           const isFirstLoad = lastRaw === "";
           lastRaw = txt;
           runs = normalizePayload(JSON.parse(txt));
-          document.getElementById("sourceStatus").textContent = `Đã đồng bộ ${runs.length} lần chạy`;
-          if (isFirstLoad && runs.length) {
-            const latest = runs[runs.length - 1];
-            document.getElementById("showLinear").checked = runHasLinear(latest);
+          const c0 = getRunsForTab("core").length;
+          const c1 = getRunsForTab("tx").length;
+          document.getElementById("sourceStatus").textContent = `Đã đồng bộ ${c0} runs cơ bản · ${c1} runs BCR`;
+          if (isFirstLoad) {
+            const latestCore = getRunsForTab("core").slice(-1)[0];
+            if (latestCore) {
+              document.getElementById("showLinear").checked = runHasLinear(latestCore);
+            }
           }
           renderAll();
         }
       } catch (_) {}
     }
 
+    document.querySelectorAll(".mode-tab").forEach(btn => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
     document.getElementById("bdLogToggle").addEventListener("change", renderBreakdown);
 
     document.getElementById("runASelect").addEventListener("change", (e) => {
-      selectedA = e.target.value;
-      const rA = getRun(selectedA);
-      if (rA) document.getElementById("showLinear").checked = runHasLinear(rA);
+      selectedAByTab[activeTab] = e.target.value;
+      const rA = getCurrentRunA();
+      if (rA && activeTab === "core") {
+        document.getElementById("showLinear").checked = runHasLinear(rA);
+      }
       renderAll();
     });
-    document.getElementById("runBSelect").addEventListener("change", (e) => { selectedB = e.target.value; renderAll(); });
+
+    document.getElementById("runBSelect").addEventListener("change", (e) => {
+      selectedBByTab[activeTab] = e.target.value;
+      renderAll();
+    });
+
     document.getElementById("showLinear").addEventListener("change", renderAll);
-    document.getElementById("metricSelect").addEventListener("change", () => { renderKPIs(); renderCharts(); });
+
+    document.getElementById("metricSelect").addEventListener("change", (e) => {
+      selectedMetricByTab[activeTab] = e.target.value;
+      renderKPIs();
+      renderCharts();
+    });
+
     document.getElementById("scaleFocusSelect").addEventListener("change", renderKPIs);
     document.getElementById("reloadBtn").addEventListener("click", () => pollFiles(true));
 
     document.getElementById("renameRunBtn").addEventListener("click", async () => {
-      const rA = getRun(selectedA);
+      const rA = getCurrentRunA();
       if (!rA) return;
-      const nextName = prompt("Nhập tên mới cho lần chạy này:", rA.label);
-      if (!nextName || !nextName.trim() || nextName.trim() === rA.label) return;
+      const nextName = prompt("Nhập tên mới cho lần chạy này:", rA.displayLabel);
+      if (!nextName || !nextName.trim() || nextName.trim() === rA.displayLabel) return;
       const cleanName = nextName.trim();
 
-      setSavedLabel(selectedA, cleanName);
+      setSavedLabel(rA.id, cleanName);
 
       try {
-        const res = await fetch(`/api/runs/${encodeURIComponent(selectedA)}`, {
+        const res = await fetch(`/api/runs/${encodeURIComponent(rA.id)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ label: cleanName })
@@ -903,12 +1214,14 @@
       } catch (_) {}
 
       rA.label = cleanName;
+      rA.displayLabel = cleanName;
       renderAll();
     });
 
     document.getElementById("deleteRunBtn").addEventListener("click", async () => {
-      if (!selectedA || !confirm(`Xóa hoàn toàn lần chạy "${selectedA}"?`)) return;
-      const targetId = selectedA;
+      const rA = getCurrentRunA();
+      if (!rA || !confirm(`Xóa hoàn toàn lần chạy "${rA.displayLabel}" (${rA.id})?`)) return;
+      const targetId = rA.id;
       setSavedLabel(targetId, null);
       addDeletedRun(targetId);
 
@@ -917,7 +1230,6 @@
         if (res.ok) { await pollFiles(true); return; }
       } catch (_) {}
       runs = runs.filter(r => r.id !== targetId);
-      selectedA = runs.length ? runs[runs.length - 1].id : "";
       renderAll();
     });
 

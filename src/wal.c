@@ -149,13 +149,13 @@ static ssize_t read_all_bytes(int fd, void *buf, size_t len) {
     return (ssize_t)total;
 }
 
-static void wal_checksum(const void *data, size_t len, uint32_t *in_out_s1, uint32_t *in_out_s2){
+static void wal_checksum(const void *data, size_t len, uint32_t *in_out_s1, uint32_t *in_out_s2) {
     const uint32_t *p = (const uint32_t *)data;
     const uint32_t *end = p + (len / sizeof(uint32_t));
     uint32_t s1 = *in_out_s1;
     uint32_t s2 = *in_out_s2;
 
-    while(p < end){
+    while (p < end) {
         s1 += p[0] + s2;
         s2 += p[1] + s1;
         p += 2;
@@ -177,15 +177,15 @@ static uint32_t wal_random_salt(void) {
     return res != 0 ? res : 0x9E3779B9U;
 }
 
-static bool wal_index_init(Wal *wal, uint32_t capacity){
+static bool wal_index_init(Wal *wal, uint32_t capacity) {
     wal->index_table = (WalIndexEntry *)malloc(sizeof(WalIndexEntry) * capacity);
-    if(!wal->index_table) return false;
+    if (!wal->index_table) return false;
 
     wal->index_capacity = capacity;
     wal->index_count = 0;
     wal->index_mask = capacity - 1;
 
-    for(uint32_t i = 0; i < capacity; i++){
+    for (uint32_t i = 0; i < capacity; i++) {
         wal->index_table[i].page_id = INVALID_PAGE_ID;
         wal->index_table[i].frame_id = 0;
     }
@@ -196,7 +196,7 @@ static inline uint32_t wal_hash_page_id(uint32_t page_id) {
     return page_id * 2654435761u;
 }
 
-static bool wal_index_set(Wal *wal, uint32_t page_id, uint32_t frame_id){
+static bool wal_index_set(Wal *wal, uint32_t page_id, uint32_t frame_id) {
     // if 50% cap => double size
     if ((wal->index_count + 1) * 2 > wal->index_capacity) {
         uint32_t old_cap = wal->index_capacity;
@@ -259,7 +259,7 @@ bool wal_find_frame(const Wal *wal, uint32_t page_id, uint32_t *out_frame_id) {
     }
 }
 
-static bool wal_write_header(Wal *wal){
+static bool wal_write_header(Wal *wal) {
     WalFileHeader hdr;
     memset(&hdr, 0, sizeof(WalFileHeader));
 
@@ -286,25 +286,24 @@ static bool wal_write_header(Wal *wal){
     return true;
 }
 
-static bool wal_recover(Wal *wal, uint32_t *out_db_size){
-    if(wal_seek(wal->fd, 0, SEEK_SET) != 0) return false;
+static bool wal_recover(Wal *wal, uint32_t *out_db_size) {
+    if (wal_seek(wal->fd, 0, SEEK_SET) != 0) return false;
 
     WalFileHeader hdr;
     memset(&hdr, 0, sizeof(WalFileHeader));
-    // Sửa dòng 224 trong wal_recover:
     if (read_all_bytes(wal->fd, &hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr)) return false;
-    if(hdr.magic != WAL_MAGIC || hdr.version != WAL_VERSION || hdr.page_size != PAGE_SIZE) return false;
+    if (hdr.magic != WAL_MAGIC || hdr.version != WAL_VERSION || hdr.page_size != PAGE_SIZE) return false;
 
-    uint32_t hdr_s1 =0, hdr_s2 = 0;
+    uint32_t hdr_s1 = 0, hdr_s2 = 0;
     wal_checksum(&hdr, sizeof(WalFileHeader) - 2 * sizeof(uint32_t), &hdr_s1, &hdr_s2);
-    if(hdr_s1 != hdr.checksum1 || hdr_s2 != hdr.checksum2) return false;
+    if (hdr_s1 != hdr.checksum1 || hdr_s2 != hdr.checksum2) return false;
 
     wal->checkpoint_seq = hdr.checkpoint_seq;
     wal->salt1          = hdr.salt1;
     wal->salt2          = hdr.salt2;
     wal->s1             = hdr_s1;
     wal->s2             = hdr_s2;
-    wal->num_frames    = 0;
+    wal->num_frames     = 0;
 
     uint8_t *page_buf = (uint8_t *)calloc(1, PAGE_SIZE);
     if (!page_buf) return false;
@@ -323,7 +322,7 @@ static bool wal_recover(Wal *wal, uint32_t *out_db_size){
     uint32_t num_frames = 0;
     uint32_t recovered_db_size = 0;
 
-    while(true){
+    while (true) {
         WalFrameHeader fhdr;
         if (read_all_bytes(wal->fd, &fhdr, sizeof(fhdr)) != (ssize_t)sizeof(fhdr)) break;
         if (fhdr.salt1 != wal->salt1 || fhdr.salt2 != wal->salt2) break;
@@ -341,12 +340,10 @@ static bool wal_recover(Wal *wal, uint32_t *out_db_size){
         run_s1 = calc_s1;
         run_s2 = calc_s2;
 
-        if(pending_count == pending_cap){
+        if (pending_count == pending_cap) {
             pending_cap *= 2;
             WalIndexEntry *tmp = (WalIndexEntry *)realloc(pending, sizeof(WalIndexEntry) * pending_cap);
             if (!tmp) {
-                // Nếu hết RAM: vùng nhớ `pending` cũ VẪN CÒN NGUYÊN (chưa bị free)
-                // Phải free cả `pending` cũ lẫn `page_buf` trước khi thoát để tránh rò rỉ bộ nhớ
                 free(pending);
                 free(page_buf);
                 return false;
@@ -357,7 +354,7 @@ static bool wal_recover(Wal *wal, uint32_t *out_db_size){
         pending[pending_count].frame_id = num_frames;
         pending_count++;
 
-        if(fhdr.db_size > 0){
+        if (fhdr.db_size > 0) {
             for (uint32_t i = 0; i < pending_count; i++) {
                 if (!wal_index_set(wal, pending[i].page_id, pending[i].frame_id)) {
                     free(pending);
@@ -375,23 +372,19 @@ static bool wal_recover(Wal *wal, uint32_t *out_db_size){
     }
     free(pending);
     free(page_buf);
-    if(out_db_size) *out_db_size = recovered_db_size;
+    if (out_db_size) *out_db_size = recovered_db_size;
     return true;
 }
 
-bool wal_read_frame(const Wal *wal, uint32_t num_frames, void *out_page_data) {
-    if (!wal || !out_page_data || num_frames >= wal->num_frames) {
+bool wal_read_frame(const Wal *wal, uint32_t frame_id, void *out_page_data) {
+    if (!wal || !out_page_data || frame_id >= wal->num_frames) {
         return false;
     }
 
     const uint64_t frame_total_size = (uint64_t)sizeof(WalFrameHeader) + PAGE_SIZE;
     const int64_t data_offset = (int64_t)sizeof(WalFileHeader)
-                              + (int64_t)num_frames * (int64_t)frame_total_size
+                              + (int64_t)frame_id * (int64_t)frame_total_size
                               + (int64_t)sizeof(WalFrameHeader);
-
-    if (wal_seek(wal->fd, data_offset, SEEK_SET) < 0) {
-        return false;
-    }
 
     return wal_pread(wal->fd, out_page_data, PAGE_SIZE, data_offset) == (ssize_t)PAGE_SIZE;
 }
@@ -401,7 +394,6 @@ static void wal_index_remove(Wal *wal, uint32_t page_id) {
         return;
     }
 
-    /* Dùng đúng hàm băm đang có trong wal_index_set / wal_find_frame của bạn */
     uint32_t idx = wal_hash_page_id(page_id) & wal->index_mask;
 
     while (wal->index_table[idx].page_id != INVALID_PAGE_ID) {
@@ -413,8 +405,6 @@ static void wal_index_remove(Wal *wal, uint32_t page_id) {
             while (wal->index_table[next].page_id != INVALID_PAGE_ID) {
                 uint32_t natural = wal_hash_page_id(wal->index_table[next].page_id) & wal->index_mask;
 
-                /* Kiểm tra xem 'hole' có nằm trên đường dò từ 'natural' tới 'next' không
-                 * (xét cả trường hợp quay vòng qua cuối mảng khi hole > next) */
                 bool should_move = (hole < next)
                     ? (natural <= hole || natural > next)
                     : (natural <= hole && natural > next);
@@ -550,7 +540,67 @@ static int cmp_wal_entry_by_page_id(const void *a, const void *b) {
     return 0;
 }
 
-bool wal_checkpoint(Wal *wal, int db_fd) {
+static void radix_sort_wal_entries(WalIndexEntry *arr, uint32_t n) {
+    if (n <= 1) return;
+    if (n <= 32) {
+        for (uint32_t i = 1; i < n; i++) {
+            WalIndexEntry key = arr[i];
+            uint32_t j = i;
+            while (j > 0 && arr[j - 1].page_id > key.page_id) {
+                arr[j] = arr[j - 1];
+                j--;
+            }
+            arr[j] = key;
+        }
+        return;
+    }
+
+    WalIndexEntry *tmp = (WalIndexEntry *)malloc(sizeof(WalIndexEntry) * n);
+    if (!tmp) {
+        qsort(arr, n, sizeof(WalIndexEntry), cmp_wal_entry_by_page_id);
+        return;
+    }
+
+    uint32_t count[256];
+    WalIndexEntry *src = arr;
+    WalIndexEntry *dst = tmp;
+
+    for (uint32_t shift = 0; shift < 32; shift += 8) {
+        memset(count, 0, sizeof(count));
+        bool already_sorted = true;
+        uint32_t prev = 0;
+
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t pid = src[i].page_id;
+            if (pid < prev) already_sorted = false;
+            prev = pid;
+            count[(pid >> shift) & 0xFFu]++;
+        }
+        if (already_sorted) break;
+
+        uint32_t sum = 0;
+        for (uint32_t b = 0; b < 256; b++) {
+            uint32_t c = count[b];
+            count[b] = sum;
+            sum += c;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t b = (src[i].page_id >> shift) & 0xFFu;
+            dst[count[b]++] = src[i];
+        }
+
+        WalIndexEntry *swap = src;
+        src = dst;
+        dst = swap;
+    }
+
+    if (src != arr) {
+        memcpy(arr, src, sizeof(WalIndexEntry) * n);
+    }
+    free(tmp);
+}
+
+bool wal_checkpoint_with_lookup(Wal *wal, int db_fd, WalPageLookupFn lookup_fn, void *lookup_ctx) {
     if (!wal || db_fd < 0) {
         return false;
     }
@@ -563,15 +613,13 @@ bool wal_checkpoint(Wal *wal, int db_fd) {
         const size_t frame_stride = sizeof(WalFrameHeader) + PAGE_SIZE;
         WalIndexEntry *sorted = (WalIndexEntry *)malloc(sizeof(WalIndexEntry) * wal->index_count);
         uint8_t *db_stage = (uint8_t *)malloc((size_t)WAL_CKPT_COALESCE_PAGES * PAGE_SIZE);
-        uint8_t *wal_raw_stage = (uint8_t *)malloc((size_t)WAL_CKPT_COALESCE_PAGES * frame_stride);
-        if (!sorted || !db_stage || !wal_raw_stage) {
+        if (!sorted || !db_stage) {
             free(sorted);
             free(db_stage);
-            free(wal_raw_stage);
             return false;
         }
 
-        /* 1. Gom các entry hợp lệ từ index_table ra mảng liền kề */
+        /* 1. Gom các entry hợp lệ từ index_table ra mảng liền kề và sort O(N) theo page_id */
         uint32_t n = 0;
         for (uint32_t i = 0; i < wal->index_capacity && n < wal->index_count; i++) {
             const WalIndexEntry *entry = &wal->index_table[i];
@@ -579,14 +627,122 @@ bool wal_checkpoint(Wal *wal, int db_fd) {
                 sorted[n++] = *entry;
             }
         }
+        radix_sort_wal_entries(sorted, n);
 
-        /* 2. Sắp xếp tăng dần theo page_id để phát hiện các dải trang liền kề */
-        qsort(sorted, n, sizeof(WalIndexEntry), cmp_wal_entry_by_page_id);
+        /* 2. Zero-Copy: lấy thẳng địa chỉ từ Buffer Pool cho các trang còn sạch trên RAM */
+        const void **page_ptrs = (const void **)calloc(n, sizeof(void *));
+        uint32_t *miss_indices = (uint32_t *)malloc(n * sizeof(uint32_t));
+        if (!page_ptrs || !miss_indices) {
+            free(page_ptrs);
+            free(miss_indices);
+            free(sorted);
+            free(db_stage);
+            return false;
+        }
 
-        /* 3. Gom nhóm đọc từ .wal và ghi 1 lần pwrite cho mỗi cụm page_id liền kề */
+        uint32_t miss_count = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            if (lookup_fn) {
+                page_ptrs[i] = lookup_fn(lookup_ctx, sorted[i].page_id);
+            }
+            if (!page_ptrs[i]) {
+                miss_indices[miss_count++] = i;
+            }
+        }
+
+        /* 3. Chỉ đọc bù từ file .wal cho các trang đã bị evict khỏi Buffer Pool */
+        uint8_t *miss_arena = NULL;
+        if (miss_count > 0) {
+            miss_arena = (uint8_t *)malloc((size_t)miss_count * PAGE_SIZE);
+            if (!miss_arena) {
+                free(page_ptrs);
+                free(miss_indices);
+                free(sorted);
+                free(db_stage);
+                return false;
+            }
+
+            if (miss_count <= 32) {
+                /* Ít trang thiếu -> đọc trực tiếp từng frame 16 KB để tránh quét dư cả file .wal */
+                for (uint32_t m = 0; m < miss_count; m++) {
+                    uint32_t idx = miss_indices[m];
+                    uint32_t fid = sorted[idx].frame_id;
+                    const int64_t data_off = (int64_t)sizeof(WalFileHeader)
+                                           + (int64_t)fid * (int64_t)frame_stride
+                                           + (int64_t)sizeof(WalFrameHeader);
+                    uint8_t *dst = miss_arena + (size_t)m * PAGE_SIZE;
+                    if (wal_pread(wal->fd, dst, PAGE_SIZE, data_off) != (ssize_t)PAGE_SIZE) {
+                        free(miss_arena);
+                        free(page_ptrs);
+                        free(miss_indices);
+                        free(sorted);
+                        free(db_stage);
+                        return false;
+                    }
+                    page_ptrs[idx] = dst;
+                }
+            } else {
+                /* Nhiều trang thiếu -> quét tuần tự .wal theo từng khối 1 MB */
+                uint32_t *frame_to_slot = (uint32_t *)malloc(sizeof(uint32_t) * wal->num_frames);
+                uint8_t *wal_raw_stage = (uint8_t *)malloc((size_t)WAL_CKPT_COALESCE_PAGES * frame_stride);
+                if (!frame_to_slot || !wal_raw_stage) {
+                    free(frame_to_slot);
+                    free(wal_raw_stage);
+                    free(miss_arena);
+                    free(page_ptrs);
+                    free(miss_indices);
+                    free(sorted);
+                    free(db_stage);
+                    return false;
+                }
+                memset(frame_to_slot, 0xFF, sizeof(uint32_t) * wal->num_frames);
+
+                uint32_t min_fid = wal->num_frames;
+                uint32_t max_fid = 0;
+                for (uint32_t m = 0; m < miss_count; m++) {
+                    uint32_t fid = sorted[miss_indices[m]].frame_id;
+                    frame_to_slot[fid] = m;
+                    page_ptrs[miss_indices[m]] = miss_arena + (size_t)m * PAGE_SIZE;
+                    if (fid < min_fid) min_fid = fid;
+                    if (fid > max_fid) max_fid = fid;
+                }
+
+                uint32_t f = min_fid;
+                while (f <= max_fid) {
+                    uint32_t batch = (max_fid - f) + 1u;
+                    if (batch > WAL_CKPT_COALESCE_PAGES) batch = WAL_CKPT_COALESCE_PAGES;
+
+                    const int64_t wal_off = (int64_t)sizeof(WalFileHeader) + (int64_t)f * (int64_t)frame_stride;
+                    const size_t raw_bytes = (size_t)batch * frame_stride;
+                    if (wal_pread(wal->fd, wal_raw_stage, raw_bytes, wal_off) != (ssize_t)raw_bytes) {
+                        free(frame_to_slot);
+                        free(wal_raw_stage);
+                        free(miss_arena);
+                        free(page_ptrs);
+                        free(miss_indices);
+                        free(sorted);
+                        free(db_stage);
+                        return false;
+                    }
+
+                    for (uint32_t k = 0; k < batch; k++) {
+                        uint32_t slot = frame_to_slot[f + k];
+                        if (slot != INVALID_PAGE_ID) {
+                            memcpy(miss_arena + (size_t)slot * PAGE_SIZE,
+                                   wal_raw_stage + (size_t)k * frame_stride + sizeof(WalFrameHeader),
+                                   PAGE_SIZE);
+                        }
+                    }
+                    f += batch;
+                }
+                free(frame_to_slot);
+                free(wal_raw_stage);
+            }
+        }
+
+        /* 4. Gom dải page_id liền kề (tối đa 64 trang = 1 MB) và ghi 1 lần pwrite sang .db */
         uint32_t i = 0;
         while (i < n) {
-            /* Tìm độ dài dải page_id liền kề trên .db (tối đa 64 trang) */
             uint32_t run_len = 1;
             while (i + run_len < n &&
                    run_len < WAL_CKPT_COALESCE_PAGES &&
@@ -594,68 +750,42 @@ bool wal_checkpoint(Wal *wal, int db_fd) {
                 run_len++;
             }
 
-            /* Nạp dữ liệu của run_len trang từ .wal vào db_stage */
-            uint32_t j = 0;
-            while (j < run_len) {
-                /* Kiểm tra xem các frame_id tương ứng trong .wal có nằm liền nhau không */
-                uint32_t f_run = 1;
-                while (j + f_run < run_len &&
-                       sorted[i + j + f_run].frame_id == sorted[i + j].frame_id + f_run) {
-                    f_run++;
-                }
-
-                const int64_t wal_off = (int64_t)sizeof(WalFileHeader)
-                                      + (int64_t)sorted[i + j].frame_id * (int64_t)frame_stride;
-
-                if (f_run == 1) {
-                    /* Frame lẻ -> đọc thẳng 16 KB payload vào đúng vị trí trong db_stage */
-                    if (wal_pread(wal->fd, db_stage + (size_t)j * PAGE_SIZE, PAGE_SIZE,
-                                  wal_off + (int64_t)sizeof(WalFrameHeader)) != (ssize_t)PAGE_SIZE) {
-                        free(sorted);
-                        free(db_stage);
-                        free(wal_raw_stage);
-                        return false;
-                    }
-                } else {
-                    /* Nhiều frame liền nhau -> đọc 1 lần cả cụm raw rồi tách header ra */
-                    const size_t raw_bytes = (size_t)f_run * frame_stride;
-                    if (wal_pread(wal->fd, wal_raw_stage, raw_bytes, wal_off) != (ssize_t)raw_bytes) {
-                        free(sorted);
-                        free(db_stage);
-                        free(wal_raw_stage);
-                        return false;
-                    }
-                    for (uint32_t k = 0; k < f_run; k++) {
-                        memcpy(db_stage + (size_t)(j + k) * PAGE_SIZE,
-                               wal_raw_stage + (size_t)k * frame_stride + sizeof(WalFrameHeader),
-                               PAGE_SIZE);
-                    }
-                }
-                j += f_run;
-            }
-
-            /* Xuất 1 lần pwrite duy nhất cho cả dải run_len trang sang .db */
             const int64_t db_offset = (int64_t)sorted[i].page_id * (int64_t)PAGE_SIZE;
             const size_t write_bytes = (size_t)run_len * PAGE_SIZE;
-            if (!wal_pwrite(db_fd, db_stage, write_bytes, db_offset)) {
+            const void *write_src = page_ptrs[i];
+
+            if (run_len > 1) {
+                for (uint32_t k = 0; k < run_len; k++) {
+                    memcpy(db_stage + (size_t)k * PAGE_SIZE, page_ptrs[i + k], PAGE_SIZE);
+                }
+                write_src = db_stage;
+            }
+
+            if (!wal_pwrite(db_fd, write_src, write_bytes, db_offset)) {
+                free(miss_arena);
+                free(page_ptrs);
+                free(miss_indices);
                 free(sorted);
                 free(db_stage);
-                free(wal_raw_stage);
                 return false;
             }
 
             i += run_len;
         }
 
+        free(miss_arena);
+        free(page_ptrs);
+        free(miss_indices);
         free(sorted);
         free(db_stage);
-        free(wal_raw_stage);
     }
 
-    /* 4. Đồng bộ file .db xuống ổ cứng TRƯỚC KHI reset file .wal */
-    wal_sync_fd(db_fd);
+    /* 5. Đồng bộ file .db xuống ổ cứng TRƯỚC KHI reset file .wal (nếu bật sync) */
+    if (wal->sync_on_commit) {
+        wal_sync_fd(db_fd);
+    }
 
-    /* 5. Đổi salt & tăng checkpoint_seq rồi ghi đè Header mới để vô hiệu hóa frame cũ */
+    /* 6. Đổi salt & tăng checkpoint_seq rồi ghi đè Header mới để vô hiệu hóa frame cũ */
     wal->checkpoint_seq++;
     wal->salt1++;
     wal->salt2 = wal->salt2 * 1664525u + 1013904223u;
@@ -663,14 +793,21 @@ bool wal_checkpoint(Wal *wal, int db_fd) {
     if (!wal_write_header(wal)) {
         return false;
     }
-    wal_sync_fd(wal->fd);
+    if (wal->sync_on_commit) {
+        wal_sync_fd(wal->fd);
+    }
 
-    /* 6. Xóa sạch bảng chỉ mục trên RAM và reset num_frames về 0 */
+    /* 7. Xóa sạch bảng chỉ mục trên RAM, reset num_frames và đồng bộ mốc committed */
     memset(wal->index_table, 0xFF, sizeof(WalIndexEntry) * wal->index_capacity);
     wal->index_count = 0;
     wal->num_frames = 0;
+    wal_mark_committed(wal);
 
     return true;
+}
+
+bool wal_checkpoint(Wal *wal, int db_fd) {
+    return wal_checkpoint_with_lookup(wal, db_fd, NULL, NULL);
 }
 
 Wal *wal_open(const char *db_filename, uint32_t *out_db_size) {
@@ -702,7 +839,7 @@ Wal *wal_open(const char *db_filename, uint32_t *out_db_size) {
     wal->sync_on_commit = (sync_env != NULL && strcmp(sync_env, "1") == 0);
 
     /* 3. Khởi tạo bảng băm chỉ mục trên RAM (kích thước lũy thừa của 2) */
-    if (!wal_index_init(wal, 1024)) {
+    if (!wal_index_init(wal, WAL_INITIAL_INDEX_CAP)) {
         wal_close(wal);
         return NULL;
     }
@@ -749,6 +886,7 @@ Wal *wal_open(const char *db_filename, uint32_t *out_db_size) {
         }
     }
 
+    wal_mark_committed(wal);
     return wal;
 }
 
@@ -768,6 +906,7 @@ void wal_close(Wal *wal) {
 
     free(wal->path);
     free(wal->index_table);
+    free(wal->undo_log);
     free(wal);
 }
 
@@ -796,6 +935,7 @@ bool wal_reset(Wal *wal) {
     if (wal->sync_on_commit) {
         wal_sync_fd(wal->fd);
     }
+    wal_mark_committed(wal);
     return true;
 }
 

@@ -1,9 +1,6 @@
 #include "pager.h"
 #include <stdio.h>
 #include <string.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -27,8 +24,10 @@ uint64_t g_stat_cache_hits = 0, g_stat_evictions = 0;
 #define STAT_INC(x) ((void)0)
 #endif
 
-#define COALESCE_MAX_PAGES 16  // 256 KB staging buffer cho write coalescing
-#define MAX_REF_SCORE      3   // Clock-Sweep / Second-Chance nhiều mức bảo vệ internal nodes
+#define COALESCE_MAX_PAGES     16    // 256 KB staging buffer cho write coalescing
+#define MAX_REF_SCORE_LEAF     3     // Clock-Sweep / Second-Chance nhiều mức bảo vệ internal nodes
+#define MAX_REF_SCORE_INTERNAL 5
+#define FLUSH_BATCH_TARGET     2048  // Xả theo lô 2048 trang nguội (~32 MB), bội số của WAL_STAGING_FRAMES
 
 static inline int64_t pager_seek(int fd, int64_t offset, int origin) {
     STAT_INC(g_stat_seeks);
@@ -37,6 +36,11 @@ static inline int64_t pager_seek(int fd, int64_t offset, int origin) {
 #else
     return (int64_t)lseek(fd, (off_t)offset, origin);
 #endif
+}
+
+static inline uint8_t frame_max_ref_score(const BufferFrame *f) {
+    /* Byte 0 của trang B+Tree là node_type (NODE_INTERNAL = 0, NODE_LEAF = 1) */
+    return (((const uint8_t *)f->data)[0] == 0) ? MAX_REF_SCORE_INTERNAL : MAX_REF_SCORE_LEAF;
 }
 
 static ssize_t pager_pread(int fd, void *buf, size_t len, int64_t offset) {
@@ -155,16 +159,34 @@ static void hash_remove(Pager * restrict pager, uint32_t page_id) {
 
 /* --- Low-level Disk Write & Write Coalescing --- */
 
+static int cmp_flush_candidate_by_page_id(const void *a, const void *b) {
+    const FlushCandidate *ca = (const FlushCandidate *)a;
+    const FlushCandidate *cb = (const FlushCandidate *)b;
+    if (ca->page_id < cb->page_id) return -1;
+    if (ca->page_id > cb->page_id) return 1;
+    return 0;
+}
+
+static const void *pager_lookup_clean_frame(void *ctx, uint32_t page_id) {
+    const Pager *pager = (const Pager *)ctx;
+    uint32_t fid = hash_lookup_fast(pager, page_id);
+    if (fid != INVALID_FRAME_ID && pager->frames[fid].in_use && !pager->frames[fid].is_dirty) {
+        return pager->frames[fid].data;
+    }
+    return NULL;
+}
+
 static void pager_maybe_checkpoint(Pager *pager) {
     if (!pager || !pager->wal || pager->in_transaction) return;
     if (pager->wal->num_frames >= WAL_AUTO_CHECKPOINT_FRAMES) {
-        if (wal_checkpoint(pager->wal, pager->file_descriptor)) {
+        if (wal_checkpoint_with_lookup(pager->wal, pager->file_descriptor,
+                                       pager_lookup_clean_frame, pager)) {
             uint64_t expected_len = (uint64_t)pager->num_pages * (uint64_t)PAGE_SIZE;
             if (expected_len > pager->file_length) {
                 pager->file_length = expected_len;
             }
         } else {
-            LOG_ERR("wal_checkpoint failed in pager_maybe_checkpoint");
+            LOG_ERR("wal_checkpoint_with_lookup failed in pager_maybe_checkpoint");
         }
     }
 }
@@ -172,35 +194,74 @@ static void pager_maybe_checkpoint(Pager *pager) {
 static void pager_flush_dirty_batch(Pager *pager, bool only_unpinned) {
     if (!pager || pager->dirty_count == 0) return;
 
-    uint32_t max_items = pager->dirty_count;
-    uint32_t *page_ids  = malloc(max_items * sizeof(uint32_t));
-    uint32_t *frame_ids = malloc(max_items * sizeof(uint32_t));
-    const void **pages  = malloc(max_items * sizeof(void *));
+    uint32_t cap = pager->pool_capacity;
+    uint32_t target = only_unpinned ? FLUSH_BATCH_TARGET : pager->dirty_count;
+    if (target > pager->dirty_count) target = pager->dirty_count;
 
-    if (!page_ids || !frame_ids || !pages) {
-        LOG_ERR("Out of memory in pager_flush_dirty_batch");
-        free(page_ids);
-        free(frame_ids);
-        free(pages);
-        return;
-    }
-
+    FlushCandidate *cands = pager->flush_candidates;
     uint32_t count = 0;
-    for (uint32_t i = 0; i < pager->pool_capacity && count < max_items; i++) {
-        BufferFrame *f = &pager->frames[i];
-        if (f->in_use && f->is_dirty && (!only_unpinned || f->pin_count == 0)) {
-            page_ids[count]  = f->page_id;
-            frame_ids[count] = i;
-            pages[count]     = f->data;
-            count++;
+    uint32_t start = pager->clock_hand;
+
+    if (only_unpinned) {
+        /* Vòng 1: Ưu tiên gom các trang bẩn đã nguội hẳn (ref_bit == 0) */
+        for (uint32_t i = 0; i < cap && count < target; i++) {
+            uint32_t fid = start + i;
+            if (fid >= cap) fid -= cap;
+            BufferFrame *f = &pager->frames[fid];
+            if (f->in_use && f->is_dirty && f->pin_count == 0 && f->ref_bit == 0) {
+                cands[count].page_id = f->page_id;
+                cands[count].frame_id = fid;
+                count++;
+            }
+        }
+        /* Vòng 2: Chưa đủ lô -> lấy tiếp các trang bẩn còn ấm mức Leaf (1..3) */
+        for (uint32_t i = 0; i < cap && count < target; i++) {
+            uint32_t fid = start + i;
+            if (fid >= cap) fid -= cap;
+            BufferFrame *f = &pager->frames[fid];
+            if (f->in_use && f->is_dirty && f->pin_count == 0 &&
+                f->ref_bit > 0 && f->ref_bit <= MAX_REF_SCORE_LEAF) {
+                cands[count].page_id = f->page_id;
+                cands[count].frame_id = fid;
+                count++;
+            }
+        }
+        /* Vòng 3: Bất đắc dĩ mới xả tới Internal Nodes đang nóng (4..5) */
+        for (uint32_t i = 0; i < cap && count < target; i++) {
+            uint32_t fid = start + i;
+            if (fid >= cap) fid -= cap;
+            BufferFrame *f = &pager->frames[fid];
+            if (f->in_use && f->is_dirty && f->pin_count == 0 && f->ref_bit > MAX_REF_SCORE_LEAF) {
+                cands[count].page_id = f->page_id;
+                cands[count].frame_id = fid;
+                count++;
+            }
+        }
+    } else {
+        /* Xả toàn bộ trang bẩn (khi commit/begin/close) */
+        for (uint32_t i = 0; i < cap && count < target; i++) {
+            BufferFrame *f = &pager->frames[i];
+            if (f->in_use && f->is_dirty) {
+                cands[count].page_id = f->page_id;
+                cands[count].frame_id = i;
+                count++;
+            }
         }
     }
 
     if (count > 0) {
+        /* Sắp xếp tăng dần theo page_id trước khi đẩy xuống WAL */
+        qsort(cands, count, sizeof(FlushCandidate), cmp_flush_candidate_by_page_id);
+
+        for (uint32_t i = 0; i < count; i++) {
+            pager->flush_page_ids[i] = cands[i].page_id;
+            pager->flush_pages[i]    = pager->frames[cands[i].frame_id].data;
+        }
+
         uint32_t commit_db_size = pager->in_transaction ? 0 : pager->num_pages;
-        if (wal_append_frames(pager->wal, page_ids, pages, count, commit_db_size)) {
+        if (wal_append_frames(pager->wal, pager->flush_page_ids, pager->flush_pages, count, commit_db_size)) {
             for (uint32_t i = 0; i < count; i++) {
-                BufferFrame *f = &pager->frames[frame_ids[i]];
+                BufferFrame *f = &pager->frames[cands[i].frame_id];
                 if (f->is_dirty) {
                     f->is_dirty = false;
                     if (pager->dirty_count > 0) pager->dirty_count--;
@@ -211,10 +272,6 @@ static void pager_flush_dirty_batch(Pager *pager, bool only_unpinned) {
             LOG_ERR("wal_append_frames failed in pager_flush_dirty_batch");
         }
     }
-
-    free(page_ids);
-    free(frame_ids);
-    free(pages);
 }
 
 /* --- Frame Acquisition & Multi-Chance Clock Eviction --- */
@@ -222,45 +279,44 @@ static void pager_flush_dirty_batch(Pager *pager, bool only_unpinned) {
 static uint32_t acquire_victim_frame(Pager *pager) {
     uint32_t cap = pager->pool_capacity;
 
-    /* Fast-path: khi pool chưa đầy (num_pages <= cap), lấy trực tiếp theo clock_hand O(1) */
-    uint32_t hand = pager->clock_hand;
-    if (!pager->frames[hand].in_use) {
-        pager->clock_hand = (hand + 1 == cap) ? 0 : hand + 1;
-        return hand;
-    }
-
-    /* Quét tìm slot trống còn lại nếu có */
-    for (uint32_t i = 1; i < cap; i++) {
-        uint32_t fid = hand + i;
-        if (fid >= cap) fid -= cap;
-        if (!pager->frames[fid].in_use) {
-            pager->clock_hand = (fid + 1 == cap) ? 0 : fid + 1;
-            return fid;
+    /* Chỉ quét tìm khung trống khi Buffer Pool thực sự chưa đầy */
+    if (pager->used_frames < cap) {
+        uint32_t hand = pager->clock_hand;
+        for (uint32_t i = 0; i < cap; i++) {
+            uint32_t fid = hand + i;
+            if (fid >= cap) fid -= cap;
+            if (!pager->frames[fid].in_use) {
+                pager->clock_hand = (fid + 1 == cap) ? 0 : fid + 1;
+                return fid;
+            }
         }
     }
 
-    // Multi-chance Clock Sweep
-    uint32_t max_steps = (MAX_REF_SCORE + 2) * cap;
+    /* Multi-chance Clock Sweep: cho phép ref_bit của cả trang bẩn giảm dần về 0 khi nguội */
+    uint32_t max_steps = (MAX_REF_SCORE_INTERNAL + 2) * cap;
     for (uint32_t pass = 0; pass < max_steps; pass++) {
         uint32_t fid = pager->clock_hand;
         pager->clock_hand = (fid + 1 == cap) ? 0 : fid + 1;
         BufferFrame *f = &pager->frames[fid];
 
-        if (f->pin_count > 0 || f->is_dirty) continue;
+        if (f->pin_count > 0) continue;
 
         if (f->ref_bit > 0) {
             f->ref_bit--;
             continue;
         }
 
+        if (f->is_dirty) continue;
+
         hash_remove(pager, f->page_id);
         f->in_use = false;
         f->page_id = INVALID_PAGE_ID;
+        if (pager->used_frames > 0) pager->used_frames--;
         STAT_INC(g_stat_evictions);
         return fid;
     }
 
-    /* Fallback: nếu toàn bộ trang unpinned đều đang dirty thì xả lô vào WAL rồi quét lại */
+    /* Fallback: xả một lô trang bẩn nguội vào WAL rồi chọn victim */
     pager_flush_dirty_batch(pager, true);
     for (uint32_t i = 0; i < cap; i++) {
         uint32_t fid = (pager->clock_hand + i) % cap;
@@ -270,6 +326,7 @@ static uint32_t acquire_victim_frame(Pager *pager) {
             hash_remove(pager, f->page_id);
             f->in_use = false;
             f->page_id = INVALID_PAGE_ID;
+            if (pager->used_frames > 0) pager->used_frames--;
             STAT_INC(g_stat_evictions);
             return fid;
         }
@@ -319,6 +376,7 @@ Pager *pager_open(const char *filename) {
     pager->file_length = (uint64_t)file_length;
     pager->num_pages = (uint32_t)(file_length / PAGE_SIZE + (file_length % PAGE_SIZE != 0));
     pager->pool_capacity = cap;
+    pager->used_frames = 0;
 
     pager->frames = calloc(cap, sizeof(BufferFrame));
     pager->arena = malloc((size_t)cap * PAGE_SIZE);
@@ -327,11 +385,19 @@ Pager *pager_open(const char *filename) {
     pager->hash_mask = hash_size - 1;
     pager->hash_table = malloc(hash_size * sizeof(HashEntry));
 
-    if (!pager->frames || !pager->arena || !pager->hash_table) {
+    pager->flush_candidates = malloc(cap * sizeof(FlushCandidate));
+    pager->flush_page_ids   = malloc(cap * sizeof(uint32_t));
+    pager->flush_pages      = malloc(cap * sizeof(void *));
+
+    if (!pager->frames || !pager->arena || !pager->hash_table ||
+        !pager->flush_candidates || !pager->flush_page_ids || !pager->flush_pages) {
         LOG_ERR("Cannot allocate Buffer Pool memory in pager_open");
         free(pager->frames);
         free(pager->arena);
         free(pager->hash_table);
+        free(pager->flush_candidates);
+        free(pager->flush_page_ids);
+        free(pager->flush_pages);
         free(pager);
         close(fd);
         return NULL;
@@ -353,6 +419,9 @@ Pager *pager_open(const char *filename) {
         free(pager->frames);
         free(pager->arena);
         free(pager->hash_table);
+        free(pager->flush_candidates);
+        free(pager->flush_page_ids);
+        free(pager->flush_pages);
         free(pager);
         close(fd);
         return NULL;
@@ -377,7 +446,8 @@ void *pager_fetch_page(Pager *pager, uint32_t page_num) {
         STAT_INC(g_stat_cache_hits);
         BufferFrame *f = &pager->frames[fid];
         f->pin_count++;
-        if (f->ref_bit < MAX_REF_SCORE) f->ref_bit++;
+        uint8_t max_score = frame_max_ref_score(f);
+        if (f->ref_bit < max_score) f->ref_bit++;
         return f->data;
     }
 
@@ -398,7 +468,6 @@ void *pager_fetch_page(Pager *pager, uint32_t page_num) {
             LOG_ERR("Error reading page from WAL in pager_fetch_page");
             return NULL;
         }
-        STAT_INC(g_stat_reads);
     } else if (page_num < disk_pages) {
         /* 2. Chưa bị sửa trong WAL -> đọc bản gốc từ file .db bằng 1 syscall */
         int64_t offset = (int64_t)page_num * (int64_t)PAGE_SIZE;
@@ -417,8 +486,9 @@ void *pager_fetch_page(Pager *pager, uint32_t page_num) {
     f->page_id = page_num;
     f->pin_count = 1;
     f->is_dirty = false;
-    f->ref_bit = 1;
+    f->ref_bit = (frame_max_ref_score(f) == MAX_REF_SCORE_INTERNAL) ? 2 : 1;
     f->in_use = true;
+    pager->used_frames++;
     hash_insert(pager, page_num, fid);
 
     if (page_num >= pager->num_pages) {
@@ -450,6 +520,7 @@ void *pager_new_page(Pager *pager, uint32_t *out_page_num) {
     f->is_dirty = true;
     f->ref_bit = 1;
     f->in_use = true;
+    pager->used_frames++;
     pager->dirty_count++;
     hash_insert(pager, new_id, fid);
 
@@ -472,9 +543,14 @@ bool pager_unpin_page(Pager *pager, uint32_t page_num, bool is_dirty) {
         return false;
     }
 
-    if (is_dirty && !f->is_dirty) {
-        f->is_dirty = true;
-        pager->dirty_count++;
+    if (is_dirty) {
+        if (!f->is_dirty) {
+            f->is_dirty = true;
+            pager->dirty_count++;
+        }
+        if (frame_max_ref_score(f) == MAX_REF_SCORE_INTERNAL && f->ref_bit < 2) {
+            f->ref_bit = 2;
+        }
     }
     f->pin_count--;
 
@@ -524,6 +600,7 @@ void pager_reset_pool(Pager *pager) {
     }
     pager->clock_hand = 0;
     pager->dirty_count = 0;
+    pager->used_frames = 0;
     pager->file_length = 0;
     pager->num_pages = 0;
     pager->in_transaction = 0;
@@ -540,7 +617,7 @@ void pager_reset_pool(Pager *pager) {
 
 void pager_close(Pager *pager) {
     if (pager == NULL) return;
-    if(pager->in_transaction) pager_rollback_tx(pager);
+    if (pager->in_transaction) pager_rollback_tx(pager);
     for (uint32_t i = 0; i < pager->pool_capacity; i++) {
         if (pager->frames[i].in_use && pager->frames[i].pin_count > 0) {
             fprintf(stderr, "[PIN LEAK] page_id=%u still pinned (count=%u) at pager_close!\n",
@@ -552,8 +629,9 @@ void pager_close(Pager *pager) {
 
     /* 2. Checkpoint toàn bộ WAL về .db rồi đóng WAL sạch sẽ */
     if (pager->wal != NULL) {
-        if (!wal_checkpoint(pager->wal, pager->file_descriptor)) {
-            LOG_ERR("Final wal_checkpoint failed in pager_close");
+        if (!wal_checkpoint_with_lookup(pager->wal, pager->file_descriptor,
+                                        pager_lookup_clean_frame, pager)) {
+            LOG_ERR("Final wal_checkpoint_with_lookup failed in pager_close");
         }
         wal_close(pager->wal);
         pager->wal = NULL;
@@ -565,6 +643,9 @@ void pager_close(Pager *pager) {
     free(pager->frames);
     free(pager->arena);
     free(pager->hash_table);
+    free(pager->flush_candidates);
+    free(pager->flush_page_ids);
+    free(pager->flush_pages);
     free(pager);
 }
 
@@ -572,25 +653,24 @@ uint32_t get_unused_page_num(Pager *pager) {
     return pager->num_pages++;
 }
 
-bool pager_begin_tx(Pager *pager){
-    if(!pager || pager->in_transaction) return false;
-    if(pager->dirty_count > 0){
+bool pager_begin_tx(Pager *pager) {
+    if (!pager || pager->in_transaction) return false;
+    if (pager->dirty_count > 0) {
         pager_flush_dirty_batch(pager, false);
-        if(pager->dirty_count > 0) return false;
+        if (pager->dirty_count > 0) return false;
     }
     pager->in_transaction = true;
     pager->tx_start_num_pages = pager->num_pages;
     return true;
 }
 
-bool pager_commit_tx(Pager *pager){
-    if(!pager || !pager->in_transaction) return false;
+bool pager_commit_tx(Pager *pager) {
+    if (!pager || !pager->in_transaction) return false;
     pager->in_transaction = false;
-    if(pager->dirty_count > 0){
+    if (pager->dirty_count > 0) {
         pager_flush_dirty_batch(pager, false);
-        if(pager->dirty_count > 0) return false;
-    }
-    else if(pager->wal && pager->wal->num_frames > pager->wal->committed_num_frames){
+        if (pager->dirty_count > 0) return false;
+    } else if (pager->wal && pager->wal->num_frames > pager->wal->committed_num_frames) {
         void *p0 = pager_fetch_page(pager, 0);
         if (!p0) {
             return false;
@@ -607,11 +687,12 @@ bool pager_commit_tx(Pager *pager){
     return true;
 }
 
-static void pager_invalidate_page(Pager *pager, uint32_t page_id){
+static void pager_invalidate_page(Pager *pager, uint32_t page_id) {
     uint32_t fid = hash_lookup_fast(pager, page_id);
-    if(fid != INVALID_FRAME_ID){
+    if (fid != INVALID_FRAME_ID) {
         BufferFrame *f = &pager->frames[fid];
-        if(f->is_dirty && pager->dirty_count > 0) pager->dirty_count--;
+        if (f->is_dirty && pager->dirty_count > 0) pager->dirty_count--;
+        if (f->in_use && pager->used_frames > 0) pager->used_frames--;
         hash_remove(pager, page_id);
         f->page_id = INVALID_PAGE_ID;
         f->pin_count = 0;
@@ -621,10 +702,10 @@ static void pager_invalidate_page(Pager *pager, uint32_t page_id){
     }
 }
 
-bool pager_rollback_tx(Pager *pager){
-    if(!pager || !pager->in_transaction) return false;
-    if(pager->wal){
-        for(uint32_t i = 0; i < pager->wal->undo_count; i++){
+bool pager_rollback_tx(Pager *pager) {
+    if (!pager || !pager->in_transaction) return false;
+    if (pager->wal) {
+        for (uint32_t i = 0; i < pager->wal->undo_count; i++) {
             pager_invalidate_page(pager, pager->wal->undo_log[i].page_id);
         }
     }
@@ -637,6 +718,7 @@ bool pager_rollback_tx(Pager *pager){
             f->is_dirty = false;
             f->ref_bit = 0;
             f->in_use = false;
+            if (pager->used_frames > 0) pager->used_frames--;
         }
     }
     pager->dirty_count = 0;
@@ -647,4 +729,3 @@ bool pager_rollback_tx(Pager *pager){
     pager->in_transaction = false;
     return true;
 }
-

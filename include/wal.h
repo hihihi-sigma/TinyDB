@@ -13,6 +13,9 @@
 #define WAL_FRAME_SIZE             (WAL_FRAME_HEADER_SIZE + PAGE_SIZE) // 16,408 bytes
 #define WAL_AUTO_CHECKPOINT_FRAMES 8192        // ~16 MB thì tự động Checkpoint
 
+/* Callback tra cứu trang sạch trực tiếp trong Buffer Pool (Zero-Copy) */
+typedef const void *(*WalPageLookupFn)(void *ctx, uint32_t page_id);
+
 typedef struct{
     uint32_t magic, version, page_size;
     uint32_t checkpoint_seq;
@@ -78,6 +81,7 @@ bool wal_append_frames(
     uint32_t db_size
 );
 bool wal_checkpoint(Wal *wal, int db_fd);
+bool wal_checkpoint_with_lookup(Wal *wal, int db_fd, WalPageLookupFn lookup_fn, void *lookup_ctx);
 bool wal_reset(Wal *wal);
 void wal_close(Wal *wal);
 void wal_mark_committed(Wal *wal);

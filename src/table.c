@@ -1,32 +1,32 @@
 #include "table.h"
 #include "btree.h"
 
-void table_init(Table *table){
-    if(table == NULL) return;
+void table_init(Table *table) {
+    if (table == NULL) return;
     memset(table, 0, sizeof(Table));
 }
 
-void Print_Row(const Row *row){
+void Print_Row(const Row *row) {
     printf("%u %s %s\n", row->id, row->username, row->email);
 }
 
-Table *db_open(const char *filename){
+Table *db_open(const char *filename) {
     Pager *pager = pager_open(filename);
-    if(pager == NULL){
+    if (pager == NULL) {
         LOG_ERR("pager_open failed in db_open");
         return NULL;
     }
     Table *table = malloc(sizeof(Table));
-    if(table == NULL){
+    if (table == NULL) {
         LOG_ERR("Malloc Table failed in db_open");
         pager_close(pager);
         return NULL;
     }
     table->pager = pager;
     table->root_page_num = 0;
-    if(pager->file_length == 0){
+    if (pager->num_pages == 0) {
         void *root_node = pager_new_page(pager, &table->root_page_num);
-        if(root_node == NULL){
+        if (root_node == NULL) {
             LOG_ERR("Allocate root_node failed in db_open");
             free(table);
             pager_close(pager);
@@ -37,7 +37,7 @@ Table *db_open(const char *filename){
         pager_unpin_page(pager, table->root_page_num, true);
     }
     table->root_node = pager_fetch_page(pager, table->root_page_num);
-    if(table->root_node == NULL){
+    if (table->root_node == NULL) {
         LOG_ERR("Pin root_node failed in db_open");
         free(table);
         pager_close(pager);
@@ -46,9 +46,9 @@ Table *db_open(const char *filename){
     return table;
 }
 
-void db_close(Table *table){
-    if(table == NULL) return;
-    if(table->root_node != NULL){
+void db_close(Table *table) {
+    if (table == NULL) return;
+    if (table->root_node != NULL) {
         pager_unpin_page(table->pager, table->root_page_num, false);
         table->root_node = NULL;
     }
@@ -1072,8 +1072,8 @@ ExecuteResult clear(Table *table) {
     return EXECUTE_SUCCESS;
 }
 
-ExecuteResult table_begin(Table *table){
-    if(table == NULL || table->pager == NULL) return EXECUTE_NULL;
+ExecuteResult table_begin(Table *table) {
+    if (table == NULL || table->pager == NULL) return EXECUTE_NULL;
     if (table->pager->in_transaction) return EXECUTE_TX_ALREADY_ACTIVE;
     return pager_begin_tx(table->pager) ? EXECUTE_SUCCESS : EXECUTE_TX_FAILED;
 }
